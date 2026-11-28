@@ -95,9 +95,16 @@ GET http://localhost:8080/actuator/health   →   {"status":"UP"}
 
 ### 3. Load the schedule (current development check)
 
-While the loader is being built, it's run from a temporary `main` method in `GtfsScheduleWriter` (in IntelliJ: click the green arrow next to `main`, with the project root as the working directory). It needs the database running (step 1), and the tables created by running the app once (step 2).
+While the full import flow is being built, the loader is run once at startup by a temporary check that only exists under the `import-check` profile. It needs the database running (step 1) and the GTFS files in `data/gtfs/GTFSExport/`.
 
-It reloads the tables built so far inside one transaction, then prints `Committed` (or `Rolled back: ...`), the time taken and the row counts.
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.profiles=import-check          # macOS / Linux
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=import-check"    # Windows
+```
+
+In IntelliJ, set **Active profiles** to `import-check` in the app's run configuration (with the project root as the working directory).
+
+It replaces the whole schedule inside one transaction, then prints `Committed` (or `Rolled back: ...`), the total time, every table's row count and a sample trip's first and last stops. The import's own timings appear as `INFO` log lines from `GtfsScheduleImporter`. The app keeps running afterwards (the web server is still up), so stop it when the output appears. **Clear the profile afterwards**: with it on, every start reloads the whole schedule.
 
 ### Optional: rerun the JPA benchmark
 
@@ -140,7 +147,8 @@ Integration tests use Testcontainers, which starts its own PostgreSQL container,
 | `password authentication failed` | `DB_PASSWORD` doesn't match the password the database volume was created with | Use the original password, or `docker compose down -v` to start fresh (deletes data) |
 | `relation "..." does not exist` | Flyway hasn't created the tables yet | Run the app once (step 2) |
 | `Migration checksum mismatch` | A migration file that already ran was edited | Locally: `docker compose down -v` and restart. Never edit a migration that has run anywhere else; add a new one |
-| `FileNotFoundException` for a `.txt` file | The GTFS files aren't in `data/gtfs/GTFSExport/`, or the run's working directory isn't the project root | Unzip the feed there; set the run configuration's working directory to the project root |
+| `NoSuchFileException` or `FileNotFoundException` for a `.txt` file | The GTFS files aren't in `data/gtfs/GTFSExport/`, or the run's working directory isn't the project root | Unzip the feed there; set the run configuration's working directory to the project root |
+| The schedule reloads every time the app starts | The `import-check` profile is still active | Clear **Active profiles** in the run configuration |
 
 ---
 
@@ -149,10 +157,12 @@ Integration tests use Testcontainers, which starts its own PostgreSQL container,
 ```
 src/main/java/com/hirokombe/ghostbus/
   gtfs/                     Reusable GTFS static loader (no ghost-bus logic)
+    GtfsScheduleImporter.java Replaces the whole schedule from a folder of GTFS files, in one transaction
     GtfsCsvReader.java        Streams a GTFS CSV file row by row (handles a UTF-8 BOM)
     GtfsRow.java              Typed, validated access to one CSV row
     GtfsTime.java             "25:30:00" -> 91800 seconds (times past midnight)
     GtfsScheduleWriter.java   Writes parsed rows to PostgreSQL (batch inserts; COPY for stop_times)
+    ScheduleImportCheck.java  Temporary development check: runs one import under the import-check profile
     model/                    One Java record per GTFS file
   benchmark/                JPA loading benchmark, runs only with the jpa-benchmark profile
 src/main/resources/
@@ -173,6 +183,7 @@ Details and trade-offs are in [`docs/DATABASE.md`](docs/DATABASE.md).
 - **Times past midnight stored as seconds.** GTFS times like `25:30:00` (1:30 a.m., but part of the previous day's service) don't fit PostgreSQL's `TIME` type, so they're stored as seconds from the start of the service day.
 - **Strict constraints on the schedule, permissive on the live feed.** Bad schedule data fails the import loudly; unexpected live-feed data is stored as-is so no poll is lost.
 - **Bulk-load method chosen by measurement.** `stop_times` (2.9 million rows) was loaded three ways: PostgreSQL `COPY` (~25–31 s), JDBC `batchUpdate` (~33–40 s) and tuned JPA (70.6 s). The loader uses `COPY`; the JPA benchmark is kept in its own package behind a Spring profile so the comparison can be rerun.
+- **The importer doesn't care where the files come from.** `GtfsScheduleImporter.importFrom(Path)` takes a folder, gets its database access from Spring, and lets failures propagate to the caller after rolling back, so the same code can run from a startup check, a weekly job or a test.
 - **No foreign keys from tracking history into the schedule.** Trip IDs can change with each weekly schedule, so trip statuses copy the few schedule facts they need instead of pointing at rows that will be replaced.
 
 ## Measured so far
@@ -192,17 +203,18 @@ From [`docs/NOTES.md`](docs/NOTES.md). Local development machine; only numbers a
 | Load stop times with plain JPA `saveAll` (measured on 100,000 rows, then estimated) | 2,901,867 | ~1 hour (estimate, likely high) |
 | Same, with JPA tuned (no `SELECT` before each `INSERT`, Hibernate batching on) | 2,901,867 | **70.6 s** |
 | **Load the whole schedule** (clear with `TRUNCATE`, then every table, one transaction; `COPY` for stop times) | 3,856,963 | **~38–45 s** |
+| Same, run inside the Spring app through the importer bean | 3,856,963 | 44.5 s (one run) |
 | Clear the old schedule first with `DELETE` (all tables full) | 3,856,963 | 247 s (243 s of it in one table) |
 | Clear it with one `TRUNCATE` instead | 3,856,963 | 0.02 s |
 
-Wrapping the load in one transaction made row-by-row inserts about 16 times faster per row. Batching went much further: at the row-by-row rate, the 874,720 shape points would take roughly 8.6 minutes (an estimate), but `batchUpdate` loaded them in 14.4 s, and in 9.4 s once the driver rewrote each batch into multi-row `INSERT`s. With batching, the whole schedule (3.86 million rows) loaded in about 50 seconds. Clearing the old schedule turned out to matter as much as loading the new one: `DELETE FROM stops` took 243 s, because each deleted stop made PostgreSQL scan the 2.9 million `stop_times` rows for references. One `TRUNCATE` of all schedule tables takes 0.02 s, which brought a full reload from 249 s back to about 46 s. On the 2.9 million `stop_times` rows, PostgreSQL `COPY` took ~25–31 s against ~33–40 s for `batchUpdate`, usually about a fifth less; both still pay for parsing and for two foreign-key checks per row. Plain JPA `saveAll`, the default in most Spring apps, took about two minutes for just 100,000 of those rows, putting a full load at roughly an hour: about 100 times slower than `batchUpdate`. Hibernate's own statistics showed why: **200,000 SQL statements for 100,000 rows**. Because the IDs come from the feed, Spring Data can't tell new rows from existing ones, so it runs a `SELECT` before every `INSERT`, and each `INSERT` is sent on its own. Fixing both (telling Spring Data each row is new, and turning on Hibernate's batching) cut the statements from 200,000 to 100 and the sample from about two minutes to 5 s. Measured on the full table, tuned JPA took 70.6 s: about twice `batchUpdate` and 2.5 times `COPY`. For a bulk load like this, plain JDBC wins, and `COPY` is the fastest, so the loader uses `COPY` for `stop_times` and the whole schedule reloads in about 40–45 s. (The JPA runs were started with a JVM flag IntelliJ adds for faster startup, so they may be slightly pessimistic; to confirm.)
+Wrapping the load in one transaction made row-by-row inserts about 16 times faster per row. Batching went much further: at the row-by-row rate, the 874,720 shape points would take roughly 8.6 minutes (an estimate), but `batchUpdate` loaded them in 14.4 s, and in 9.4 s once the driver rewrote each batch into multi-row `INSERT`s. With batching, the whole schedule (3.86 million rows) loaded in about 50 seconds. Clearing the old schedule turned out to matter as much as loading the new one: `DELETE FROM stops` took 243 s, because each deleted stop made PostgreSQL scan the 2.9 million `stop_times` rows for references. One `TRUNCATE` of all schedule tables takes 0.02 s, which brought a full reload from 249 s back to about 46 s. On the 2.9 million `stop_times` rows, PostgreSQL `COPY` took ~25–31 s against ~33–40 s for `batchUpdate`, usually about a fifth less; both still pay for parsing and for two foreign-key checks per row. Plain JPA `saveAll`, the default in most Spring apps, took about two minutes for just 100,000 of those rows, putting a full load at roughly an hour: about 100 times slower than `batchUpdate`. Hibernate's own statistics showed why: **200,000 SQL statements for 100,000 rows**. Because the IDs come from the feed, Spring Data can't tell new rows from existing ones, so it runs a `SELECT` before every `INSERT`, and each `INSERT` is sent on its own. Fixing both (telling Spring Data each row is new, and turning on Hibernate's batching) cut the statements from 200,000 to 100 and the sample from about two minutes to 5 s. Measured on the full table, tuned JPA took 70.6 s: about twice `batchUpdate` and 2.5 times `COPY`. For a bulk load like this, plain JDBC wins, and `COPY` is the fastest, so the loader uses `COPY` for `stop_times` and the whole schedule reloads in about 40–45 s, including when it runs inside the Spring app. (The JPA runs were started with a JVM flag IntelliJ adds for faster startup. The JDBC import run inside the app with the same flag stayed in its usual range, so the flag doesn't seem to slow the JDBC load; its effect on JPA is still to confirm.)
 
 ## Roadmap
 
 - [x] Setup: Spring Boot, PostgreSQL + PostGIS in Docker, Flyway
 - [x] Study the OC Transpo GTFS static data ([`docs/NOTES.md`](docs/NOTES.md))
 - [x] Database schema and indexes ([`docs/DATABASE.md`](docs/DATABASE.md))
-- [ ] **Static schedule loader** (in progress: parsing done; the whole schedule reloads in one transaction in about 40–45 s, with `COPY` for stop times; next: the real import flow: download, feed versions, weekly runs)
+- [ ] **Static schedule loader** (in progress: parsing done; the importer runs inside the Spring app and reloads the whole schedule in one transaction in about 40–45 s, with `COPY` for stop times; next: feed versions, download, weekly runs)
 - [ ] Today's planned service (calendar rules, overnight trips, daylight-saving days)
 - [ ] Realtime poller (waiting on OC Transpo API access)
 - [ ] Trip state engine

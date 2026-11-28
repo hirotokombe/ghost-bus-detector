@@ -1,0 +1,137 @@
+package com.hirokombe.ghostbus.gtfs;
+
+import com.hirokombe.ghostbus.gtfs.model.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+
+@Component
+public class GtfsScheduleImporter {
+
+    private static final Logger log = LoggerFactory.getLogger(GtfsScheduleImporter.class);
+
+    private final GtfsScheduleWriter writer;
+    private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transaction;
+    private final GtfsCsvReader reader = new GtfsCsvReader();
+
+    public GtfsScheduleImporter(GtfsScheduleWriter writer,
+                                JdbcTemplate jdbcTemplate,
+                                PlatformTransactionManager transactionManager) {
+        this.writer = writer;
+        this.jdbcTemplate = jdbcTemplate;
+        this.transaction = new TransactionTemplate(transactionManager);
+    }
+
+    public void importFrom(Path directory) {
+        transaction.executeWithoutResult(status -> {
+            // Empty every schedule table at once; tables that reference each other must be in the same statement
+            long truncateStart = System.nanoTime();
+            jdbcTemplate.execute("""
+                TRUNCATE stop_times, trips, routes, agency, stops,
+                         calendar_dates, calendar, services, shapes, shape_definitions
+                """);
+            log.info("Truncate: {} ms", millisSince(truncateStart));
+
+            readFile(directory, "agency.txt", row -> writer.insertAgency(GtfsAgency.from(row)));
+            readFile(directory, "routes.txt", row -> writer.insertRoute(GtfsRoute.from(row)));
+            readFile(directory, "stops.txt", row -> writer.insertStop(GtfsStop.from(row)));
+
+            // Small files: keep their rows in memory to build services
+            List<GtfsCalendar> calendars = new ArrayList<>();
+            readFile(directory, "calendar.txt", row -> calendars.add(GtfsCalendar.from(row)));
+            List<GtfsCalendarDate> calendarDates = new ArrayList<>();
+            readFile(directory, "calendar_dates.txt", row -> calendarDates.add(GtfsCalendarDate.from(row)));
+
+            // Parents first: calendar and calendar_dates reference services
+            writer.insertServices(calendars, calendarDates);
+            for (GtfsCalendar calendar : calendars) {
+                writer.insertCalendar(calendar);
+            }
+            for (GtfsCalendarDate calendarDate : calendarDates) {
+                writer.insertCalendarDate(calendarDate);
+            }
+
+            // shapes.txt is too big to keep in memory: first pass collects only the IDs
+            Set<String> shapeIds = new LinkedHashSet<>();
+            readFile(directory, "shapes.txt", row -> shapeIds.add(row.required("shape_id")));
+            for (String shapeId : shapeIds) {
+                writer.insertShapeDefinition(shapeId);
+            }
+
+            // Second pass: insert the points, 1,000 per batch
+            List<GtfsShape> shapeBatch = new ArrayList<>();
+            long shapesStart = System.nanoTime();
+            readFile(directory, "shapes.txt", row -> {
+                shapeBatch.add(GtfsShape.from(row));
+                if (shapeBatch.size() == 1_000) {
+                    writer.insertShapes(shapeBatch);
+                    shapeBatch.clear();
+                }
+            });
+            if (!shapeBatch.isEmpty()) {
+                // The last batch is usually not full
+                writer.insertShapes(shapeBatch);
+            }
+            log.info("Shapes: {} ms", millisSince(shapesStart));
+
+            // trips reference routes, services and shape_definitions, all loaded above
+            List<GtfsTrip> tripBatch = new ArrayList<>();
+            long tripsStart = System.nanoTime();
+            readFile(directory, "trips.txt", row -> {
+                tripBatch.add(GtfsTrip.from(row));
+                if (tripBatch.size() == 1_000) {
+                    writer.insertTrips(tripBatch);
+                    tripBatch.clear();
+                }
+            });
+            if (!tripBatch.isEmpty()) {
+                writer.insertTrips(tripBatch);
+            }
+            log.info("Trips: {} ms", millisSince(tripsStart));
+
+            // stop_times with COPY, 10,000 rows per COPY command
+            List<GtfsStopTime> stopTimeBatch = new ArrayList<>();
+            AtomicLong stopTimes = new AtomicLong();
+            long stopTimesStart = System.nanoTime();
+            readFile(directory, "stop_times.txt", row -> {
+                stopTimeBatch.add(GtfsStopTime.from(row));
+                if (stopTimeBatch.size() == 10_000) {
+                    stopTimes.addAndGet(writer.copyStopTimes(stopTimeBatch));
+                    stopTimeBatch.clear();
+                }
+            });
+            if (!stopTimeBatch.isEmpty()) {
+                stopTimes.addAndGet(writer.copyStopTimes(stopTimeBatch));
+            }
+            log.info("Stop times (COPY): {} rows in {} ms", stopTimes.get(), millisSince(stopTimesStart));
+        });
+    }
+
+    private void readFile(Path directory, String fileName, Consumer<GtfsRow> handler) {
+        try (InputStream in = Files.newInputStream(directory.resolve(fileName))) {
+            reader.read(fileName, in, handler);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Error opening " + fileName, e);
+        }
+    }
+
+    private static long millisSince(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+}

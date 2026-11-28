@@ -3,7 +3,7 @@ spring:
     name: ghost-bus-detector
 
   datasource:
-    url: jdbc:postgresql://localhost:15432/ghostbus
+    url: jdbc:postgresql://localhost:15432/ghostbus?reWriteBatchedInserts=true
     username: ghostbus
     password: ${DB_PASSWORD:localdevpassword}
 

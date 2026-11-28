@@ -13,7 +13,14 @@ import java.util.Map;
 @Profile("import-check")
 public class ScheduleImportCheck implements CommandLineRunner {
 
-    private static final Path FEED_DIRECTORY = Path.of("data/gtfs/GTFSExport");
+   private static final Path FEED_DIRECTORY = Path.of("data/gtfs/GTFSExport");
+    // FAILURE TEST (run 3 only): comment out the line above and use this one, then switch back
+    // private static final Path FEED_DIRECTORY = Path.of("data/gtfs/does-not-exist");
+
+    private static final String SOURCE_URL = FEED_DIRECTORY.toAbsolutePath().toUri().toString();
+    // Placeholder: a folder has no zip to hash; the real hash comes with the download
+    private static final String ZIP_SHA256 = "local-folder";
+
     private static final String TRIP_ID = "10000010";
 
     // Fixed names, never user input, so joining them into the SQL is safe
@@ -32,6 +39,13 @@ public class ScheduleImportCheck implements CommandLineRunner {
             ORDER BY stop_sequence
             """;
 
+    private static final String FEED_VERSIONS = """
+            SELECT id, status, source_url, zip_sha256,
+                   import_started_at, import_finished_at, error_message
+            FROM feed_versions
+            ORDER BY id
+            """;
+
     private final GtfsScheduleImporter importer;
     private final JdbcTemplate jdbcTemplate;
 
@@ -44,8 +58,8 @@ public class ScheduleImportCheck implements CommandLineRunner {
     public void run(String... args) {
         long start = System.nanoTime();
         try {
-            importer.importFrom(FEED_DIRECTORY);
-            System.out.println("Committed");
+            long id = importer.importFrom(FEED_DIRECTORY, SOURCE_URL, ZIP_SHA256);
+            System.out.println("Committed: feed version " + id);
         } catch (RuntimeException e) {
             System.out.println("Rolled back: " + e.getMessage());
             e.printStackTrace();
@@ -62,5 +76,8 @@ public class ScheduleImportCheck implements CommandLineRunner {
                 jdbcTemplate.queryForList(FIRST_AND_LAST_STOP, TRIP_ID, TRIP_ID, TRIP_ID);
         System.out.println("Trip " + TRIP_ID + " first and last stop_times rows:");
         rows.forEach(System.out::println);
+
+        System.out.println("feed_versions:");
+        jdbcTemplate.queryForList(FEED_VERSIONS).forEach(System.out::println);
     }
 }

@@ -13,3 +13,7 @@ spring:
         jdbc:
           batch_size: 1000          # group up to 1,000 INSERTs into one batch
         order_inserts: true         # sort pending INSERTs by table so batches stay full
+
+ghostbus:
+  gtfs:
+    update-enabled: false

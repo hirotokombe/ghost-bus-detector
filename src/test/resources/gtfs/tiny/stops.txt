@@ -1,0 +1,5 @@
+stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
+A1,Station A Platform 1,45.40,-75.70,0,A_stn
+A_stn,Station A,45.40,-75.70,1,
+B,Stop B,45.41,-75.69,,
+C,Stop C,45.42,-75.68,0,

@@ -39,6 +39,13 @@ public class FeedVersionRepository {
     private static final String FIND_ACTIVE_SHA256 =
             "SELECT zip_sha256 FROM feed_versions WHERE status = 'ACTIVE'";
 
+    private static final String FAIL_INTERRUPTED = """
+            UPDATE feed_versions
+            SET status = 'FAILED', import_finished_at = clock_timestamp(),
+                error_message = 'Interrupted: the app stopped during the import'
+            WHERE status = 'LOADING'
+            """;
+
     private final JdbcTemplate jdbcTemplate;
 
     public FeedVersionRepository(JdbcTemplate jdbcTemplate) {
@@ -71,5 +78,9 @@ public class FeedVersionRepository {
 
     public Optional<String> findActiveZipSha256() {
         return jdbcTemplate.queryForList(FIND_ACTIVE_SHA256, String.class).stream().findFirst();
+    }
+
+    public int failInterruptedImports() {
+        return jdbcTemplate.update(FAIL_INTERRUPTED);
     }
 }

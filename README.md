@@ -4,7 +4,7 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 
 > **Not affiliated with OC Transpo or the City of Ottawa.** This is an independent personal project that uses OC Transpo's public open data.
 
-**Status:** in development. The schedule database and the static schedule loader are being built now; the realtime poller, trip state engine, REST API and live map come next. See [Roadmap](#roadmap).
+**Status:** in development. The schedule database and the static schedule loader are done (it downloads and reloads OC Transpo's schedule by itself, with automated tests); working out each day's planned service comes next, then the realtime poller, trip state engine, REST API and live map. See [Roadmap](#roadmap).
 
 ---
 
@@ -65,7 +65,7 @@ The schedule loader is kept in its own package (`gtfs`) with no ghost-bus logic 
 
 - **JDK 25**
 - **Docker Desktop**, running (on Windows, with WSL 2)
-- The **OC Transpo GTFS static zip**, from the [OC Transpo developers page](https://www.octranspo.com/en/plan-your-trip/travel-tools/developers) or the [Mobility Database (feed mdb-2154)](https://mobilitydatabase.org/feeds/gtfs/mdb-2154). Unzip it into `data/gtfs/GTFSExport/`, so that files like `data/gtfs/GTFSExport/stops.txt` exist.
+- The **OC Transpo GTFS static zip**, from the [OC Transpo developers page](https://www.octranspo.com/en/plan-your-trip/travel-tools/developers) or the [Mobility Database (feed mdb-2154)](https://mobilitydatabase.org/feeds/gtfs/mdb-2154). The app downloads it by itself; a copy unzipped into `data/gtfs/GTFSExport/` (so that files like `data/gtfs/GTFSExport/stops.txt` exist) is only needed for the JPA benchmark.
 
 No local PostgreSQL or global Maven install is needed: the database runs in Docker and the project includes the Maven wrapper.
 
@@ -93,18 +93,17 @@ On startup, Flyway creates or updates the tables. Spring Boot's Docker Compose s
 GET http://localhost:8080/actuator/health   →   {"status":"UP"}
 ```
 
-### 3. Load the schedule (current development check)
+### 3. The schedule loads by itself
 
-While the full import flow is being built, the loader is run once at startup by a temporary check that only exists under the `import-check` profile. It needs the database running (step 1) and the GTFS files in `data/gtfs/GTFSExport/`.
+Nothing to run by hand: while the app is running, it checks for a new OC Transpo schedule **10 seconds after startup and then every 6 hours** (settings under `ghostbus.gtfs` in `application.yaml`). Each check downloads the zip, compares its SHA-256 with the active schedule's, and imports it only if it changed (about a minute for ~5.4 million rows; an unchanged check takes about 5 s). It needs the database running (step 1) and an internet connection.
+
+Watch the log for lines from `GtfsFeedDownloader`, `GtfsScheduleUpdater` and `GtfsScheduleImporter`. To see every import attempt:
 
 ```bash
-./mvnw spring-boot:run -Dspring-boot.run.profiles=import-check          # macOS / Linux
-.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=import-check"    # Windows
+docker compose exec db psql -U ghostbus -d ghostbus -c "SELECT id, status, publisher_version, feed_start_date, feed_end_date, import_finished_at, error_message FROM feed_versions ORDER BY id;"
 ```
 
-In IntelliJ, set **Active profiles** to `import-check` in the app's run configuration (with the project root as the working directory).
-
-It replaces the whole schedule inside one transaction, records the attempt in `feed_versions`, then prints `Committed` (or `Rolled back: ...`), the total time, every table's row count, a sample trip's first and last stops, and every `feed_versions` row. The import's own timings appear as `INFO` log lines from `GtfsScheduleImporter`. The app keeps running afterwards (the web server is still up), so stop it when the output appears. **Clear the profile afterwards**: with it on, every start reloads the whole schedule.
+To turn the automatic check off (for example while working offline), set `ghostbus.gtfs.update-enabled: false`.
 
 ### Optional: rerun the JPA benchmark
 
@@ -124,7 +123,7 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 .\mvnw.cmd test      # Windows
 ```
 
-Integration tests use Testcontainers, which starts its own PostgreSQL container, so Docker must be running.
+32 tests: unit tests for the CSV reader and GTFS times, and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`) into a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download off. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
 
 ### Useful commands
 
@@ -148,7 +147,9 @@ Integration tests use Testcontainers, which starts its own PostgreSQL container,
 | `relation "..." does not exist` | Flyway hasn't created the tables yet | Run the app once (step 2) |
 | `Migration checksum mismatch` | A migration file that already ran was edited | Locally: `docker compose down -v` and restart. Never edit a migration that has run anywhere else; add a new one |
 | `NoSuchFileException` or `FileNotFoundException` for a `.txt` file | The GTFS files aren't in `data/gtfs/GTFSExport/`, or the run's working directory isn't the project root | Unzip the feed there; set the run configuration's working directory to the project root |
-| The schedule reloads every time the app starts | The `import-check` profile is still active | Clear **Active profiles** in the run configuration |
+| `Error downloading https://...GTFSExport.zip` or `HTTP 4xx/5xx from ...` | No internet connection, or OC Transpo moved or blocked the file | Check the address in a browser; update `ghostbus.gtfs.schedule-url` if it moved |
+| `JAVA_HOME environment variable is not defined correctly` | Running `mvnw` from a terminal that doesn't know where Java is | Set `JAVA_HOME` to your JDK folder (for this window or permanently in Windows' environment variables), or run from IntelliJ's Maven panel |
+| A `feed_versions` row is stuck on `LOADING` | The app was stopped during an import | Nothing to do: the next check marks it `FAILED` ("Interrupted") |
 
 ---
 
@@ -157,14 +158,18 @@ Integration tests use Testcontainers, which starts its own PostgreSQL container,
 ```
 src/main/java/com/hirokombe/ghostbus/
   gtfs/                     Reusable GTFS static loader (no ghost-bus logic)
-    GtfsScheduleImporter.java Replaces the whole schedule from a folder of GTFS files, in one transaction
+    GtfsScheduleJob.java      Checks for a new schedule at startup and every 6 hours (@Scheduled)
+    GtfsScheduleUpdater.java  Downloads the zip, compares its SHA-256, imports only if it changed
+    GtfsFeedDownloader.java   Downloads the zip to a temporary file, hashing it on the way
+    GtfsScheduleImporter.java Replaces the whole schedule from a folder (or an open zip), in one transaction
+    FeedVersionRepository.java  Records every import attempt in feed_versions
     GtfsCsvReader.java        Streams a GTFS CSV file row by row (handles a UTF-8 BOM)
     GtfsRow.java              Typed, validated access to one CSV row
     GtfsTime.java             "25:30:00" -> 91800 seconds (times past midnight)
     GtfsScheduleWriter.java   Writes parsed rows to PostgreSQL (batch inserts; COPY for stop_times)
-    ScheduleImportCheck.java  Temporary development check: runs one import under the import-check profile
     model/                    One Java record per GTFS file
   benchmark/                JPA loading benchmark, runs only with the jpa-benchmark profile
+src/test/resources/gtfs/tiny/  A nine-file fake GTFS feed for the importer tests
 src/main/resources/
   db/migration/             Flyway migrations (V1 schedule, V2 tracking, V3 indexes)
   application.yaml
@@ -184,6 +189,7 @@ Details and trade-offs are in [`docs/DATABASE.md`](docs/DATABASE.md).
 - **Strict constraints on the schedule, permissive on the live feed.** Bad schedule data fails the import loudly; unexpected live-feed data is stored as-is so no poll is lost.
 - **Bulk-load method chosen by measurement.** `stop_times` (2.9 million rows) was loaded three ways: PostgreSQL `COPY` (~25–31 s), JDBC `batchUpdate` (~33–40 s) and tuned JPA (70.6 s). The loader uses `COPY`; the JPA benchmark is kept in its own package behind a Spring profile so the comparison can be rerun.
 - **Every import is recorded.** A `feed_versions` row is saved as `LOADING` before the load starts (so even a crash leaves a record), switched to `ACTIVE` in the same transaction as the new schedule, or marked `FAILED` with the root cause. It also stores the publisher's version name and validity dates from `feed_info.txt` (e.g. `S1000528`, Nov 20 to Dec 20, 2026). A newer import turns the old `ACTIVE` row into `SUPERSEDED`, and a unique partial index allows only one `ACTIVE` row. Tested by importing from a missing folder: the failure was recorded, every table kept its rows, and the previous schedule stayed active.
+- **Download once, reload only when the schedule changed.** The app downloads OC Transpo's zip, computes its SHA-256 in the same pass, and skips the import if it matches the active schedule's (a skipped check takes about 5 s instead of about a minute). The files are read straight out of the zip, without unzipping to disk.
 - **The importer doesn't care where the files come from.** `GtfsScheduleImporter.importFrom(Path)` takes a folder, gets its database access from Spring, and lets failures propagate to the caller after rolling back, so the same code can run from a startup check, a weekly job or a test.
 - **No foreign keys from tracking history into the schedule.** Trip IDs can change with each weekly schedule, so trip statuses copy the few schedule facts they need instead of pointing at rows that will be replaced.
 
@@ -206,6 +212,8 @@ From [`docs/NOTES.md`](docs/NOTES.md). Local development machine; only numbers a
 | **Load the whole schedule** (clear with `TRUNCATE`, then every table, one transaction; `COPY` for stop times) | 3,856,963 | **~38–45 s** |
 | Same, run inside the Spring app through the importer bean | 3,856,963 | 44.5 s (one run) |
 | Same, also recording the import in `feed_versions` | 3,856,963 | 51–52 s (three runs) |
+| Download the newer schedule (~50 MB zip) and load it straight from the zip | 5,402,962 | 60.8 s (4.4 s download + 56.4 s load; one run) |
+| Download again, same SHA-256, import skipped | – | 5.4 s (one run) |
 | Clear the old schedule first with `DELETE` (all tables full) | 3,856,963 | 247 s (243 s of it in one table) |
 | Clear it with one `TRUNCATE` instead | 3,856,963 | 0.02 s |
 
@@ -216,7 +224,7 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] Setup: Spring Boot, PostgreSQL + PostGIS in Docker, Flyway
 - [x] Study the OC Transpo GTFS static data ([`docs/NOTES.md`](docs/NOTES.md))
 - [x] Database schema and indexes ([`docs/DATABASE.md`](docs/DATABASE.md))
-- [ ] **Static schedule loader** (in progress: parsing done; the importer runs inside the Spring app, reloads the whole schedule in one transaction in under a minute with `COPY` for stop times, and records every attempt, with the feed's version and dates, in `feed_versions`; next: download the zip, weekly runs)
+- [x] Static schedule loader: downloads OC Transpo's zip itself every 6 hours, reloads only when it changed, in one transaction, with every attempt recorded; 32 automated tests
 - [ ] Today's planned service (calendar rules, overnight trips, daylight-saving days)
 - [ ] Realtime poller (waiting on OC Transpo API access)
 - [ ] Trip state engine

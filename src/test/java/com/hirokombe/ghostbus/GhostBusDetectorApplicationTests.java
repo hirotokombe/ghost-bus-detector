@@ -5,7 +5,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+// Makes it so each it doesn't download 50mb feed from OCTranspo
+@SpringBootTest(properties = "ghostbus.gtfs.update-enabled=false")
 class GhostBusDetectorApplicationTests {
 
     @Test

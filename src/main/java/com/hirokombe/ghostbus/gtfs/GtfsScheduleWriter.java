@@ -7,17 +7,16 @@ import org.postgresql.PGConnection;
 import org.postgresql.copy.CopyManager;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.*;
+import java.io.IOException;
+import java.io.StringReader;
+import java.io.StringWriter;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicLong;
 
 @Component
 public class GtfsScheduleWriter {
@@ -236,156 +235,5 @@ public class GtfsScheduleWriter {
             }
         });
         return copied;
-    }
-
-    public static void main(String[] args) {
-        DriverManagerDataSource dataSource = new DriverManagerDataSource(
-                "jdbc:postgresql://localhost:15432/ghostbus?reWriteBatchedInserts=true",
-                "ghostbus",
-                System.getenv().getOrDefault("DB_PASSWORD", "localdevpassword"));
-        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
-        TransactionTemplate transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
-        GtfsScheduleWriter writer = new GtfsScheduleWriter(jdbcTemplate);
-        GtfsCsvReader reader = new GtfsCsvReader();
-
-        long start = System.nanoTime();
-        try {
-            // One connection, one commit at the end; any exception undoes everything
-            transaction.executeWithoutResult(status -> {
-                // Empty every schedule table at once; tables that reference each other must be in the same statement
-                long truncateStart = System.nanoTime();
-                jdbcTemplate.execute("""
-                    TRUNCATE stop_times, trips, routes, agency, stops,
-                             calendar_dates, calendar, services, shapes, shape_definitions
-                    """);
-                System.out.println("Truncate: " + (System.nanoTime() - truncateStart) / 1_000_000 + " ms");
-
-                try {
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/agency.txt")) {
-                        reader.read("agency.txt", in, row -> writer.insertAgency(GtfsAgency.from(row)));
-                    }
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/routes.txt")) {
-                        reader.read("routes.txt", in, row -> writer.insertRoute(GtfsRoute.from(row)));
-                    }
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/stops.txt")) {
-                        reader.read("stops.txt", in, row -> writer.insertStop(GtfsStop.from(row)));
-                    }
-
-                    // Small files: keep their rows in memory to build services
-                    List<GtfsCalendar> calendars = new ArrayList<>();
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/calendar.txt")) {
-                        reader.read("calendar.txt", in, row -> calendars.add(GtfsCalendar.from(row)));
-                    }
-                    List<GtfsCalendarDate> calendarDates = new ArrayList<>();
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/calendar_dates.txt")) {
-                        reader.read("calendar_dates.txt", in, row -> calendarDates.add(GtfsCalendarDate.from(row)));
-                    }
-
-                    // Parents first: calendar and calendar_dates reference services
-                    writer.insertServices(calendars, calendarDates);
-                    for (GtfsCalendar calendar : calendars) {
-                        writer.insertCalendar(calendar);
-                    }
-                    for (GtfsCalendarDate calendarDate : calendarDates) {
-                        writer.insertCalendarDate(calendarDate);
-                    }
-
-                    // shapes.txt is too big to keep in memory: first pass collects only the IDs
-                    Set<String> shapeIds = new LinkedHashSet<>();
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/shapes.txt")) {
-                        reader.read("shapes.txt", in, row -> shapeIds.add(row.required("shape_id")));
-                    }
-                    for (String shapeId : shapeIds) {
-                        writer.insertShapeDefinition(shapeId);
-                    }
-
-                    // Second pass: insert the points, 1,000 per batch
-                    List<GtfsShape> shapeBatch = new ArrayList<>();
-                    long shapesStart = System.nanoTime();
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/shapes.txt")) {
-                        reader.read("shapes.txt", in, row -> {
-                            shapeBatch.add(GtfsShape.from(row));
-                            if (shapeBatch.size() == 1_000) {
-                                writer.insertShapes(shapeBatch);
-                                shapeBatch.clear();
-                            }
-                        });
-                    }
-                    if (!shapeBatch.isEmpty()) {
-                        // The last batch is usually not full
-                        writer.insertShapes(shapeBatch);
-                    }
-                    System.out.println("Shapes: " + (System.nanoTime() - shapesStart) / 1_000_000 + " ms");
-
-                    // trips reference routes, services and shape_definitions, all loaded above
-                    List<GtfsTrip> tripBatch = new ArrayList<>();
-                    long tripsStart = System.nanoTime();
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/trips.txt")) {
-                        reader.read("trips.txt", in, row -> {
-                            tripBatch.add(GtfsTrip.from(row));
-                            if (tripBatch.size() == 1_000) {
-                                writer.insertTrips(tripBatch);
-                                tripBatch.clear();
-                            }
-                        });
-                    }
-                    if (!tripBatch.isEmpty()) {
-                        writer.insertTrips(tripBatch);
-                    }
-                    System.out.println("Trips: " + (System.nanoTime() - tripsStart) / 1_000_000 + " ms");
-
-                    // stop_times with COPY, 10,000 rows per COPY command
-                    List<GtfsStopTime> stopTimeBatch = new ArrayList<>();
-                    AtomicLong stopTimes = new AtomicLong();
-                    long stopTimesStart = System.nanoTime();
-                    try (InputStream in = new FileInputStream("data/gtfs/GTFSExport/stop_times.txt")) {
-                        reader.read("stop_times.txt", in, row -> {
-                            stopTimeBatch.add(GtfsStopTime.from(row));
-                            if (stopTimeBatch.size() == 10_000) {
-                                stopTimes.addAndGet(writer.copyStopTimes(stopTimeBatch));
-                                stopTimeBatch.clear();
-                            }
-                        });
-                    }
-                    if (!stopTimeBatch.isEmpty()) {
-                        stopTimes.addAndGet(writer.copyStopTimes(stopTimeBatch));
-                    }
-                    System.out.println("Stop times (COPY): PostgreSQL loaded " + stopTimes.get() + " rows in "
-                            + (System.nanoTime() - stopTimesStart) / 1_000_000 + " ms");
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
-                }
-            });
-            System.out.println("Committed");
-        } catch (RuntimeException e) {
-            System.out.println("Rolled back: " + e.getMessage());
-        }
-        long millis = (System.nanoTime() - start) / 1_000_000;
-
-        Integer agencyCount = jdbcTemplate.queryForObject("SELECT count(*) FROM agency", Integer.class);
-        Integer routeCount = jdbcTemplate.queryForObject("SELECT count(*) FROM routes", Integer.class);
-        Integer stopCount = jdbcTemplate.queryForObject("SELECT count(*) FROM stops", Integer.class);
-        Integer serviceCount = jdbcTemplate.queryForObject("SELECT count(*) FROM services", Integer.class);
-        Integer calendarCount = jdbcTemplate.queryForObject("SELECT count(*) FROM calendar", Integer.class);
-        Integer calendarDateCount = jdbcTemplate.queryForObject("SELECT count(*) FROM calendar_dates", Integer.class);
-        Integer shapeDefinitionCount = jdbcTemplate.queryForObject("SELECT count(*) FROM shape_definitions", Integer.class);
-        Integer shapeCount = jdbcTemplate.queryForObject("SELECT count(*) FROM shapes", Integer.class);
-        Integer tripCount = jdbcTemplate.queryForObject("SELECT count(*) FROM trips", Integer.class);
-        Integer stopTimeCount = jdbcTemplate.queryForObject("SELECT count(*) FROM stop_times", Integer.class);
-        System.out.println("Took " + millis + " ms in total");
-        System.out.println("agency=" + agencyCount + ", routes=" + routeCount + ", stops=" + stopCount
-                + ", services=" + serviceCount + ", calendar=" + calendarCount + ", calendar_dates=" + calendarDateCount
-                + ", shape_definitions=" + shapeDefinitionCount + ", shapes=" + shapeCount + ", trips=" + tripCount
-                + ", stop_times=" + stopTimeCount
-                + " (expected 1, 178, 5,842, 22, 18, 52, 704, 874,720, 73,559, 2,901,867)");
-
-        // The CSV round trip must keep every value and every NULL
-        System.out.println("Trip 10000010, first and last stop:");
-        jdbcTemplate.queryForList(
-                        "SELECT * FROM stop_times WHERE trip_id = '10000010' AND stop_sequence IN (1, 55) ORDER BY stop_sequence")
-                .forEach(System.out::println);
-        Integer emptyHeadsigns = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM stop_times WHERE stop_headsign = ''", Integer.class);
-        System.out.println("Empty-string headsigns (should be 0, blanks must be NULL): " + emptyHeadsigns);
     }
 }

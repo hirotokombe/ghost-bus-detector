@@ -140,6 +140,28 @@ These are the expected row counts for the database tables after an import. `stop
 
 **Confirmed in the database:** `agency` (1), `routes` (178) and `stops` (5,842) load with exactly these counts. `services` (no file of its own) has **22** rows: see Calendar. `calendar` (18) and `calendar_dates` (52) also match. `shape_definitions` (no file of its own) has **704** rows: see Shapes. `shapes` (874,720), `trips` (73,559) and `stop_times` (2,901,867) match. **Every table now loads with the expected count.**
 
+### Newer snapshot: `S1000530` (downloaded Nov 28, 2026)
+
+The app's first automatic download (step 13c) brought a newer schedule than the files above, so counts changed:
+
+| Table | `S1000528` (files above) | `S1000530` (downloaded) |
+| --- | --- | --- |
+| `agency` | 1 | 1 |
+| `routes` | 178 | 177 |
+| `stops` | 5,842 | 5,841 |
+| `services` | 22 | 27 |
+| `calendar` | 18 | 23 |
+| `calendar_dates` | 52 | 66 |
+| `shape_definitions` | 704 | 697 |
+| `shapes` | 874,720 | 869,429 |
+| `trips` | 73,559 | 110,600 |
+| `stop_times` | 2,901,867 | 4,416,101 |
+
+- Valid 2026-11-27 to 2026-12-20 (the earlier one: 2026-11-20 to 2026-12-20).
+- **About 50% more trips and stop times.** Why is not checked yet (to confirm: maybe more service patterns over the holiday period).
+- **Trip `10000010` no longer exists**, so trip IDs really do change between versions, as the schema assumed (tracking history copies schedule facts instead of pointing at `trips`).
+- OC Transpo republishes often: the Mobility Database lists copies from Nov 13, Nov 19 and Nov 21, 2026, before this one.
+
 ### File format
 
 - Files are UTF-8. French accents (e.g. `DU PORTAGE / DE L' HÔTEL-DE-VILLE`) read correctly only when UTF-8 is specified explicitly.
@@ -284,6 +306,9 @@ GTFS marks the kind of location with `location_type` (0 = stop/platform, 1 = sta
 | Same load through the `GtfsScheduleImporter` bean inside the Spring app (`import-check` profile: Spring Boot's HikariCP pool and transaction manager, IntelliJ's `-XX:TieredStopAtLevel=1`) | 3,856,963 | ~44.5 s | One run: 44,503 ms, timed around the whole `importFrom` call. `TRUNCATE` 6 ms, `shapes` 7.7 s, `trips` 1.1 s, `stop_times` 30.8 s. Same range as the plain `main` |
 | Same, with the `feed_versions` logbook (one `LOADING` insert before, two `UPDATE`s at the end) | 3,856,963 | ~51–52 s | Three runs (importer's own log): 51,139 / 52,463 / 51,829 ms. `shapes` 9.1–11.5 s, `stop_times` 33.5–36.6 s. The logbook adds three tiny statements, so the gap from 44.5 s is in the loading itself, most likely machine load |
 | Same, also reading `feed_info.txt` | 3,856,963 | ~42.6 s | One run: 42,561 ms. `shapes` 7.9 s, `trips` 1.1 s, `stop_times` 28.6 s. Back in the 13a range, which supports the 51–52 s runs being machine load, not the logbook |
+| Download the zip (~50 MB) and compute its SHA-256 while streaming | (zip) | ~4.4–5.4 s | Two runs: 4,364 / 5,364 ms, home internet connection |
+| Whole import of the **newer** schedule `S1000530`, read straight from the downloaded zip | 5,402,962 | ~56.4 s | One run: 56,368 ms (60.8 s with the download). `stop_times` 4,416,101 rows in 43.5 s (~0.0098 ms/row, about the same per row as before) |
+| Same zip again: hash matches the `ACTIVE` row, import skipped | – | ~5.4 s | One run: 5,373 ms in total, almost all of it the download |
 | Load the first 100,000 `stop_times` rows with plain JPA `saveAll` (entity with an assigned composite ID, 1,000 per `saveAll`, `flush` + `clear` after each) | 100,000 | 117–131 s | ~1.2–1.3 ms/row. Two runs: 130,536 / 116,999 ms, inside the Spring app, rolled back afterwards. **Estimate for all 2,901,867 rows: ~57–63 min**, roughly 100–115× `batchUpdate`. Hibernate statistics: **200,000 statements for 100,000 inserts** |
 | Same 100,000 rows with JPA tuned: entity implements `Persistable` with `isNew() = true`, `hibernate.jdbc.batch_size: 1000`, `hibernate.order_inserts: true`, `reWriteBatchedInserts=true` | 100,000 | **5.2 s** | ~0.05 ms/row, about 23× faster than plain JPA. One run: 5,160 ms. Hibernate statistics: **100 statements** for 100,000 inserts (one per batch of 1,000). **Estimate for all rows: ~150 s (~2.5 min)**, still about 4–5× `batchUpdate`. The timing includes skimming the rest of the file after the sample (~1 s), so the estimate is slightly high |
 | **All** `stop_times` rows with tuned JPA (same settings, last partial batch flushed) | 2,901,867 | **70.6 s** | ~0.024 ms/row. One run: 70,583 ms. Hibernate statistics: **2,902 statements** (2,901 full batches + 1 for the last 867 rows), 2,901,867 inserts. About 2× `batchUpdate`, 2.5–2.8× `COPY`. The 100,000-row sample had predicted ~150 s, twice the real time |
@@ -327,6 +352,21 @@ This matches the explanation: deleting a stop makes PostgreSQL check that no `st
 - `source_url` and `zip_sha256` hold placeholders for now (the folder's `file:` URI and `local-folder`); real values come with the download step.
 
 **Feed version info saved (confirmed, one run, Nov 28).** `importFrom` now reads `feed_info.txt` right after inserting the `LOADING` row and saves its `feed_version`, `feed_start_date` and `feed_end_date` into `feed_versions.publisher_version`, `feed_start_date` and `feed_end_date` (in autocommit, so a failed load still shows which version failed). Row 5 read back as `ACTIVE`, `S1000528`, 2026-11-20 to 2026-12-20; rows 1–4 (imported before the change) have `NULL` there. `feed_info.txt` is optional in GTFS, so a missing file leaves the three columns `NULL` instead of failing; a file with other than exactly one data row fails the import (the missing-file path is not tested yet; to cover in the tests).
+
+**Automatic download, skip if unchanged (confirmed, two runs, Nov 28).** `GtfsScheduleUpdater.updateIfChanged()` downloads `ghostbus.gtfs.schedule-url` (`https://oct-gtfs-emasagcnfmcgeham.z01.azurefd.net/public-access/GTFSExport.zip`) with Java's `HttpClient` to a temporary file, computing SHA-256 on the way (`DigestInputStream`), compares it with the `ACTIVE` row's `zip_sha256`, and imports only if they differ. The importer reads the files straight from the zip (`FileSystems.newFileSystem(zipFile)`, root `/` passed as the "folder"), so nothing is unzipped to disk and the importer didn't change. The temporary zip is deleted when `DownloadedFeed` is closed.
+
+- Run 1: download 4,364 ms, SHA-256 `d22f8c7e…711190`. Row 5 still held the placeholder hash, so it imported: row 6 `ACTIVE`, `S1000530`, real `source_url` and hash; row 5 → `SUPERSEDED`. Import 56,368 ms (`shapes` 6.7 s, `trips` 1.6 s, `stop_times` 43.5 s for 4,416,101 rows); 60.8 s including the download.
+- Run 2: download 5,364 ms, same hash → `Schedule unchanged ..., import skipped`; no new row, tables untouched, 5.4 s in total.
+- A failed download is not recorded in `feed_versions` (no row is created before the import starts); it is only logged. To decide later whether that's enough.
+- Each check still downloads the full ~50 MB zip just to compare hashes.
+
+**Runs on a timer (confirmed, Nov 28).** `GtfsScheduleJob.checkForNewSchedule()` is `@Scheduled` with `initialDelayString = ${ghostbus.gtfs.update-initial-delay}` (`PT10S`) and `fixedDelayString = ${ghostbus.gtfs.update-interval}` (`PT6H`; chosen over weekly because OC Transpo republished at least four times in November). Fixed delay means runs never overlap, so any `LOADING` row found at the start of a run was left by an app that stopped mid-import; it is marked `FAILED` ("Interrupted: the app stopped during the import"). Checks run on Spring's `scheduling-1` thread, not `main`. The job exists only when `ghostbus.gtfs.update-enabled=true` (`false` in the benchmark profile and in tests).
+
+- Run A: a fake `LOADING` row inserted with `psql` → 10 s after startup, `WARN Marked 1 interrupted import(s) as FAILED`, then download (9.8 s), unchanged → skipped.
+- Run B: schedule URL `https://example.invalid/...` and a 1-minute interval → `ERROR Schedule update failed` at 20:38:11 and 20:39:11 (root cause `UnresolvedAddressException`); the app kept running.
+- Assumes a single app instance. Two instances would each run the job (to revisit at deployment).
+
+**Automated tests (confirmed, Nov 28): 32 pass in ~16 s with `mvnw test`.** `GtfsTimeTest` (19 runs), `GtfsCsvReaderTest` (8: header names, BOM, UTF-8 accents, quoted commas, blank/missing → `null`, "required" error text with file/line/column, typed values, boolean rejection), `GtfsScheduleImporterTest` (4, Testcontainers + a 9-file fake feed in `src/test/resources/gtfs/tiny/`: all ten counts and `ACTIVE`/`TEST-1`; `25:30:00` → 91800; second import supersedes the first; a broken copy fails on `trips_route_id_fkey` and the previous schedule stays), `contextLoads` (1). The test database now uses `postgis/postgis:17-3.7` (PostgreSQL 17.12), the same image as `compose.yaml`; with `postgres:latest` it had been PostgreSQL 19.0, newer than Flyway has verified. The temporary `main` methods and `ScheduleImportCheck` were deleted. Running Maven from the terminal needs `JAVA_HOME` set (IntelliJ's JDK: `C:\Users\Hiroto\.jdks\temurin-25.0.5.1`). Possible later improvement (not needed now): ask the server whether the file changed (HTTP `ETag` / `If-None-Match`) before downloading.
 
 ## Interview Q&A: the schedule loader
 
@@ -379,6 +419,18 @@ If `LOADING` were inside, a failed load would roll it back too and leave no reco
 
 **Why `clock_timestamp()` and not `now()` for the finish time?**
 In PostgreSQL, `now()` is the time the current transaction started. The `ACTIVE` update runs at the end of a ~50-second transaction, so `now()` would record the start time as the finish time. `clock_timestamp()` is the actual time of the statement.
+
+**How does the app avoid reloading a schedule that hasn't changed?**
+It computes a SHA-256 fingerprint of the downloaded zip while saving it, and compares it with the fingerprint stored on the `ACTIVE` `feed_versions` row. Same fingerprint means the same bytes, so the ~1-minute reload is skipped: a second run took 5.4 s, almost all of it the download. The hash is computed in the same pass as the download (`DigestInputStream`), so the 50 MB file is read once.
+
+**Why read the GTFS files straight out of the zip?**
+Java can open a zip as a file system (`FileSystems.newFileSystem`), so the importer, which takes a folder `Path`, works unchanged on the zip's root. Nothing is unzipped to disk (the unzipped feed is about 180 MB), and there's no extracted folder to clean up.
+
+**How does the schedule stay up to date, and what if a check fails?**
+A Spring `@Scheduled` job checks 10 seconds after startup and then every 6 hours, with a fixed delay so checks never overlap. A failed check (no internet, a bad URL) is caught and logged, and the next check tries again; I tested this with a fake address and the app kept running. If the app is stopped in the middle of an import, the next check marks that `LOADING` row as `FAILED`.
+
+**How did you test the loader?**
+Unit tests for the CSV reader and time parsing run in milliseconds with in-memory text. The importer is tested against a real PostgreSQL (the same PostGIS image as production) started by Testcontainers, with a nine-file fake feed I wrote so every expected value is known: a platform listed before its station, a service that exists only in `calendar_dates.txt`, a time past midnight. One test imports a broken copy and checks that the previous schedule survives and the failure is recorded.
 
 ## Open Decisions
 
@@ -446,6 +498,9 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [x] Confirm why clearing a full schedule with `DELETE` takes ~200 s (`DELETE FROM stops`: 242.9 s; `TRUNCATE`: 0.019 s).
 - [x] Replace the `DELETE`s with `TRUNCATE` in the loader (full reload back to ~46 s).
 - [x] Move the loader into the Spring app as the `GtfsScheduleImporter` bean (same counts and read-back; whole import 44.5 s).
+- [x] Check for a new schedule at startup and every 6 hours (`@Scheduled`), without crashing on failure.
+- [x] Automated tests for the reader and the importer (32 pass); temporary `main` methods removed. **Milestone 3 complete.**
+- [x] Download the zip automatically, hash it with SHA-256, read it without unzipping, and skip the import if unchanged.
 - [x] Save the feed's version and dates from `feed_info.txt` in `feed_versions` (`S1000528`, 2026-11-20 to 2026-12-20).
 - [x] Record every import in `feed_versions` (`LOADING` → `ACTIVE` / `FAILED`, old `ACTIVE` → `SUPERSEDED`); failure test confirmed the rollback through the importer.
 - [ ] Read the GTFS-Realtime reference and test the live feed once API access is available.

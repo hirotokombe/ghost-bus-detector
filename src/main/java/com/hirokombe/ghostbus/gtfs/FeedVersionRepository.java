@@ -1,7 +1,10 @@
 package com.hirokombe.ghostbus.gtfs;
 
+import com.hirokombe.ghostbus.gtfs.model.GtfsFeedInfo;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+
+import java.util.Optional;
 
 @Repository
 public class FeedVersionRepository {
@@ -27,6 +30,15 @@ public class FeedVersionRepository {
             WHERE id = ?
             """;
 
+    private static final String SET_FEED_INFO = """
+            UPDATE feed_versions
+            SET publisher_version = ?, feed_start_date = ?, feed_end_date = ?
+            WHERE id = ?
+            """;
+
+    private static final String FIND_ACTIVE_SHA256 =
+            "SELECT zip_sha256 FROM feed_versions WHERE status = 'ACTIVE'";
+
     private final JdbcTemplate jdbcTemplate;
 
     public FeedVersionRepository(JdbcTemplate jdbcTemplate) {
@@ -47,5 +59,17 @@ public class FeedVersionRepository {
 
     public void markFailed(long id, String errorMessage) {
         jdbcTemplate.update(MARK_FAILED, errorMessage, id);
+    }
+
+    public void setFeedInfo(long id, GtfsFeedInfo feedInfo) {
+        jdbcTemplate.update(SET_FEED_INFO,
+                feedInfo.feedVersion(),
+                feedInfo.feedStartDate(),
+                feedInfo.feedEndDate(),
+                id);
+    }
+
+    public Optional<String> findActiveZipSha256() {
+        return jdbcTemplate.queryForList(FIND_ACTIVE_SHA256, String.class).stream().findFirst();
     }
 }

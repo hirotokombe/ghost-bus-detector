@@ -17,3 +17,7 @@ management:
     web:
       exposure:
         include: health,info
+
+ghostbus:
+  gtfs:
+    schedule-url: https://oct-gtfs-emasagcnfmcgeham.z01.azurefd.net/public-access/GTFSExport.zip

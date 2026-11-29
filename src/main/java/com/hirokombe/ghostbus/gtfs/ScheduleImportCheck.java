@@ -5,21 +5,13 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @Component
 @Profile("import-check")
 public class ScheduleImportCheck implements CommandLineRunner {
-
-    private static final Path FEED_DIRECTORY = Path.of("data/gtfs/GTFSExport");
-    // FAILURE TEST: comment out the line above and use this one, then switch back
-    // private static final Path FEED_DIRECTORY = Path.of("data/gtfs/does-not-exist");
-
-    private static final String SOURCE_URL = FEED_DIRECTORY.toAbsolutePath().toUri().toString();
-    // Placeholder: a folder has no zip to hash; the real hash comes with the download
-    private static final String ZIP_SHA256 = "local-folder";
 
     private static final String TRIP_ID = "10000010";
 
@@ -41,16 +33,16 @@ public class ScheduleImportCheck implements CommandLineRunner {
 
     private static final String FEED_VERSIONS = """
             SELECT id, status, publisher_version, feed_start_date, feed_end_date,
-                   import_started_at, import_finished_at, error_message
+                   source_url, zip_sha256, import_started_at, import_finished_at, error_message
             FROM feed_versions
             ORDER BY id
             """;
 
-    private final GtfsScheduleImporter importer;
+    private final GtfsScheduleUpdater updater;
     private final JdbcTemplate jdbcTemplate;
 
-    public ScheduleImportCheck(GtfsScheduleImporter importer, JdbcTemplate jdbcTemplate) {
-        this.importer = importer;
+    public ScheduleImportCheck(GtfsScheduleUpdater updater, JdbcTemplate jdbcTemplate) {
+        this.updater = updater;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -58,8 +50,12 @@ public class ScheduleImportCheck implements CommandLineRunner {
     public void run(String... args) {
         long start = System.nanoTime();
         try {
-            long id = importer.importFrom(FEED_DIRECTORY, SOURCE_URL, ZIP_SHA256);
-            System.out.println("Committed: feed version " + id);
+            Optional<Long> id = updater.updateIfChanged();
+            if (id.isPresent()) {
+                System.out.println("Committed: feed version " + id.get());
+            } else {
+                System.out.println("Unchanged: import skipped");
+            }
         } catch (RuntimeException e) {
             System.out.println("Rolled back: " + e.getMessage());
             e.printStackTrace();

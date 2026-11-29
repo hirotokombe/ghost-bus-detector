@@ -13,8 +13,8 @@ import java.util.Map;
 @Profile("import-check")
 public class ScheduleImportCheck implements CommandLineRunner {
 
-   private static final Path FEED_DIRECTORY = Path.of("data/gtfs/GTFSExport");
-    // FAILURE TEST (run 3 only): comment out the line above and use this one, then switch back
+    private static final Path FEED_DIRECTORY = Path.of("data/gtfs/GTFSExport");
+    // FAILURE TEST: comment out the line above and use this one, then switch back
     // private static final Path FEED_DIRECTORY = Path.of("data/gtfs/does-not-exist");
 
     private static final String SOURCE_URL = FEED_DIRECTORY.toAbsolutePath().toUri().toString();
@@ -40,7 +40,7 @@ public class ScheduleImportCheck implements CommandLineRunner {
             """;
 
     private static final String FEED_VERSIONS = """
-            SELECT id, status, source_url, zip_sha256,
+            SELECT id, status, publisher_version, feed_start_date, feed_end_date,
                    import_started_at, import_finished_at, error_message
             FROM feed_versions
             ORDER BY id

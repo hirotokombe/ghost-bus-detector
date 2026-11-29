@@ -14,10 +14,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -52,6 +49,8 @@ public class GtfsScheduleImporter {
         long id = feedVersions.insertLoading(sourceUrl, zipSha256);
         long start = System.nanoTime();
         try {
+            // Also saved on its own, so a failed load still shows which version failed
+            readFeedInfo(directory).ifPresent(feedInfo -> feedVersions.setFeedInfo(id, feedInfo));
             transaction.executeWithoutResult(status -> {
                 loadSchedule(directory);
                 // Same transaction as the load: the new schedule and its ACTIVE mark commit together
@@ -146,6 +145,19 @@ public class GtfsScheduleImporter {
             stopTimes.addAndGet(writer.copyStopTimes(stopTimeBatch));
         }
         log.info("Stop times (COPY): {} rows in {} ms", stopTimes.get(), millisSince(stopTimesStart));
+    }
+
+    private Optional<GtfsFeedInfo> readFeedInfo(Path directory) {
+        // feed_info.txt is optional in GTFS
+        if (!Files.exists(directory.resolve("feed_info.txt"))) {
+            return Optional.empty();
+        }
+        List<GtfsFeedInfo> rows = new ArrayList<>();
+        readFile(directory, "feed_info.txt", row -> rows.add(GtfsFeedInfo.from(row)));
+        if (rows.size() != 1) {
+            throw new IllegalArgumentException("feed_info.txt must have exactly one data row, found " + rows.size());
+        }
+        return Optional.of(rows.getFirst());
     }
 
     private void readFile(Path directory, String fileName, Consumer<GtfsRow> handler) {

@@ -104,7 +104,7 @@ While the full import flow is being built, the loader is run once at startup by 
 
 In IntelliJ, set **Active profiles** to `import-check` in the app's run configuration (with the project root as the working directory).
 
-It replaces the whole schedule inside one transaction, then prints `Committed` (or `Rolled back: ...`), the total time, every table's row count and a sample trip's first and last stops. The import's own timings appear as `INFO` log lines from `GtfsScheduleImporter`. The app keeps running afterwards (the web server is still up), so stop it when the output appears. **Clear the profile afterwards**: with it on, every start reloads the whole schedule.
+It replaces the whole schedule inside one transaction, records the attempt in `feed_versions`, then prints `Committed` (or `Rolled back: ...`), the total time, every table's row count, a sample trip's first and last stops, and every `feed_versions` row. The import's own timings appear as `INFO` log lines from `GtfsScheduleImporter`. The app keeps running afterwards (the web server is still up), so stop it when the output appears. **Clear the profile afterwards**: with it on, every start reloads the whole schedule.
 
 ### Optional: rerun the JPA benchmark
 
@@ -183,6 +183,7 @@ Details and trade-offs are in [`docs/DATABASE.md`](docs/DATABASE.md).
 - **Times past midnight stored as seconds.** GTFS times like `25:30:00` (1:30 a.m., but part of the previous day's service) don't fit PostgreSQL's `TIME` type, so they're stored as seconds from the start of the service day.
 - **Strict constraints on the schedule, permissive on the live feed.** Bad schedule data fails the import loudly; unexpected live-feed data is stored as-is so no poll is lost.
 - **Bulk-load method chosen by measurement.** `stop_times` (2.9 million rows) was loaded three ways: PostgreSQL `COPY` (~25–31 s), JDBC `batchUpdate` (~33–40 s) and tuned JPA (70.6 s). The loader uses `COPY`; the JPA benchmark is kept in its own package behind a Spring profile so the comparison can be rerun.
+- **Every import is recorded.** A `feed_versions` row is saved as `LOADING` before the load starts (so even a crash leaves a record), switched to `ACTIVE` in the same transaction as the new schedule, or marked `FAILED` with the root cause. It also stores the publisher's version name and validity dates from `feed_info.txt` (e.g. `S1000528`, Nov 20 to Dec 20, 2026). A newer import turns the old `ACTIVE` row into `SUPERSEDED`, and a unique partial index allows only one `ACTIVE` row. Tested by importing from a missing folder: the failure was recorded, every table kept its rows, and the previous schedule stayed active.
 - **The importer doesn't care where the files come from.** `GtfsScheduleImporter.importFrom(Path)` takes a folder, gets its database access from Spring, and lets failures propagate to the caller after rolling back, so the same code can run from a startup check, a weekly job or a test.
 - **No foreign keys from tracking history into the schedule.** Trip IDs can change with each weekly schedule, so trip statuses copy the few schedule facts they need instead of pointing at rows that will be replaced.
 
@@ -204,6 +205,7 @@ From [`docs/NOTES.md`](docs/NOTES.md). Local development machine; only numbers a
 | Same, with JPA tuned (no `SELECT` before each `INSERT`, Hibernate batching on) | 2,901,867 | **70.6 s** |
 | **Load the whole schedule** (clear with `TRUNCATE`, then every table, one transaction; `COPY` for stop times) | 3,856,963 | **~38–45 s** |
 | Same, run inside the Spring app through the importer bean | 3,856,963 | 44.5 s (one run) |
+| Same, also recording the import in `feed_versions` | 3,856,963 | 51–52 s (three runs) |
 | Clear the old schedule first with `DELETE` (all tables full) | 3,856,963 | 247 s (243 s of it in one table) |
 | Clear it with one `TRUNCATE` instead | 3,856,963 | 0.02 s |
 
@@ -214,7 +216,7 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] Setup: Spring Boot, PostgreSQL + PostGIS in Docker, Flyway
 - [x] Study the OC Transpo GTFS static data ([`docs/NOTES.md`](docs/NOTES.md))
 - [x] Database schema and indexes ([`docs/DATABASE.md`](docs/DATABASE.md))
-- [ ] **Static schedule loader** (in progress: parsing done; the importer runs inside the Spring app and reloads the whole schedule in one transaction in about 40–45 s, with `COPY` for stop times; next: feed versions, download, weekly runs)
+- [ ] **Static schedule loader** (in progress: parsing done; the importer runs inside the Spring app, reloads the whole schedule in one transaction in under a minute with `COPY` for stop times, and records every attempt, with the feed's version and dates, in `feed_versions`; next: download the zip, weekly runs)
 - [ ] Today's planned service (calendar rules, overnight trips, daylight-saving days)
 - [ ] Realtime poller (waiting on OC Transpo API access)
 - [ ] Trip state engine

@@ -224,9 +224,9 @@ GTFS marks the kind of location with `location_type` (0 = stop/platform, 1 = sta
 
 - Each **numbered** service runs on exactly one day of the week. There is no single "weekday" bus service.
 - **Confirmed: the named services belong only to the O-Train** (every trip using them has `route_type = 0`). Checked by joining `trips` to `routes` in the database:
-    - `TCFD…` and `CFD…` services are used only by **Line 1** (Confederation), including the four `CFD…-03` replacement services.
-    - `TRIL…` services are used only by **Lines 2 and 4** (Trillium and the airport line).
-    - Not checked yet: whether any O-Train trip also uses a numbered service.
+  - `TCFD…` and `CFD…` services are used only by **Line 1** (Confederation), including the four `CFD…-03` replacement services.
+  - `TRIL…` services are used only by **Lines 2 and 4** (Trillium and the airport line).
+  - Not checked yet: whether any O-Train trip also uses a numbered service.
 
 **`calendar_dates.txt` (52 exceptions) changes the picture a lot:**
 
@@ -234,9 +234,9 @@ GTFS marks the kind of location with `location_type` (0 = stop/platform, 1 = sta
 - **Confirmed in the database: `services` has 22 rows.** That's the 18 IDs in `calendar.txt` plus the 4 that exist only in `calendar_dates.txt`. The 52 rows of `calendar_dates.txt` use 16 different `service_id`s (e.g. `SEPT26-TCFDFri-Weekday-02` appears 16 times). `SEPT26-TRILSUN-Sunday-02` and the numbered services `1`, `3`, `4`, `9`, `10` appear only in `calendar.txt`.
 - **Confirmed in the database: both calendar files pass the V1 checks.** All 18 `calendar` rows have `start_date <= end_date`; all 52 `calendar_dates` rows have `exception_type` 1 or 2, and no `(service_id, date)` pair repeats. Read back from the database: service `1` is Sunday-only from 2026-11-20 to 2026-12-19, and service `5` has exactly four removals (Nov 22, Nov 29, Dec 6, Dec 13). The only services with no `calendar` row are the four `CFD…-03` services.
 - **Some services never run at all once exceptions are applied:**
-    - `5` (Sunday) is REMOVED on every Sunday in its range (Nov 22, 29, Dec 6, 13).
-    - `2` (Thursday) is REMOVED on every Thursday in its range (Nov 26, Dec 3, 10, 17).
-    - Reading `calendar.txt` alone would expect all their trips and flag every one as a ghost.
+  - `5` (Sunday) is REMOVED on every Sunday in its range (Nov 22, 29, Dec 6, 13).
+  - `2` (Thursday) is REMOVED on every Thursday in its range (Nov 26, Dec 3, 10, 17).
+  - Reading `calendar.txt` alone would expect all their trips and flag every one as a ghost.
 - **Some services run on one day only:** `8` (Saturday) runs only Nov 21 (where it replaces `6`); `11` (Monday) runs only Nov 23 (where it replaces `7`).
 - **Confirmed: names hide day patterns that `calendar.txt` doesn't show.** `SEPT26-TCFDMth-Weekday-01` says Mon–Fri, but every Friday is REMOVED, so it's really Mon–Thu. `SEPT26-TCFDFri-Weekday-02` says Mon–Fri, but Mon–Thu are REMOVED, so it's really Friday only.
 - **Replacement schedules:** for Nov 30 – Dec 5, the regular `TCFD` services are REMOVED and the `CFD...-03` services are ADDED instead (reason unknown, possibly planned work on Line 1).
@@ -282,6 +282,8 @@ GTFS marks the kind of location with `location_type` (0 = stop/platform, 1 = sta
 | Load `stop_times` with PostgreSQL `COPY` (`CopyManager.copyIn`, CSV built with `CSVPrinter`), 10,000 rows per `COPY` | 2,901,867 | ~25–31 s | Three runs: 27,972 / 25,416 / 30,545 ms, including parsing. Usually about a fifth less time than `batchUpdate` (~33–40 s) |
 | Whole schedule with `COPY` for `stop_times` (everything else `batchUpdate`) | 3,856,963 | ~38–45 s | Three runs: 43,428 / 38,488 / 44,552 ms. `TRUNCATE` 29 ms, `shapes` 7.7 s, `trips` 1.3 s, `stop_times` 30.5 s in the third run |
 | Same load through the `GtfsScheduleImporter` bean inside the Spring app (`import-check` profile: Spring Boot's HikariCP pool and transaction manager, IntelliJ's `-XX:TieredStopAtLevel=1`) | 3,856,963 | ~44.5 s | One run: 44,503 ms, timed around the whole `importFrom` call. `TRUNCATE` 6 ms, `shapes` 7.7 s, `trips` 1.1 s, `stop_times` 30.8 s. Same range as the plain `main` |
+| Same, with the `feed_versions` logbook (one `LOADING` insert before, two `UPDATE`s at the end) | 3,856,963 | ~51–52 s | Three runs (importer's own log): 51,139 / 52,463 / 51,829 ms. `shapes` 9.1–11.5 s, `stop_times` 33.5–36.6 s. The logbook adds three tiny statements, so the gap from 44.5 s is in the loading itself, most likely machine load |
+| Same, also reading `feed_info.txt` | 3,856,963 | ~42.6 s | One run: 42,561 ms. `shapes` 7.9 s, `trips` 1.1 s, `stop_times` 28.6 s. Back in the 13a range, which supports the 51–52 s runs being machine load, not the logbook |
 | Load the first 100,000 `stop_times` rows with plain JPA `saveAll` (entity with an assigned composite ID, 1,000 per `saveAll`, `flush` + `clear` after each) | 100,000 | 117–131 s | ~1.2–1.3 ms/row. Two runs: 130,536 / 116,999 ms, inside the Spring app, rolled back afterwards. **Estimate for all 2,901,867 rows: ~57–63 min**, roughly 100–115× `batchUpdate`. Hibernate statistics: **200,000 statements for 100,000 inserts** |
 | Same 100,000 rows with JPA tuned: entity implements `Persistable` with `isNew() = true`, `hibernate.jdbc.batch_size: 1000`, `hibernate.order_inserts: true`, `reWriteBatchedInserts=true` | 100,000 | **5.2 s** | ~0.05 ms/row, about 23× faster than plain JPA. One run: 5,160 ms. Hibernate statistics: **100 statements** for 100,000 inserts (one per batch of 1,000). **Estimate for all rows: ~150 s (~2.5 min)**, still about 4–5× `batchUpdate`. The timing includes skimming the rest of the file after the sample (~1 s), so the estimate is slightly high |
 | **All** `stop_times` rows with tuned JPA (same settings, last partial batch flushed) | 2,901,867 | **70.6 s** | ~0.024 ms/row. One run: 70,583 ms. Hibernate statistics: **2,902 statements** (2,901 full batches + 1 for the last 867 rows), 2,901,867 inserts. About 2× `batchUpdate`, 2.5–2.8× `COPY`. The 100,000-row sample had predicted ~150 s, twice the real time |
@@ -316,7 +318,15 @@ This matches the explanation: deleting a stop makes PostgreSQL check that no `st
 
 **Confirmed:** the three stored points of `shp-11-54` read back exactly as in the file (`0.0`, `0.01`, `20.1` for `shape_dist_traveled`), and rows with an empty distance load successfully (passed as `null`, so stored as `NULL`).
 
-**Loader moved into the Spring app (confirmed, one run).** The load now lives in the `GtfsScheduleImporter` bean (`importFrom(Path directory)`), which gets its `JdbcTemplate` and transaction manager from Spring instead of building its own. Run once through a temporary runner under the `import-check` profile: `Committed`, all ten counts match, and trip `10000010`'s first and last `stop_times` rows read back exactly as before (sequence 1, stop `10047`, 82080 s, `drop_off_type = 1`, distance `0.0`; sequence 55, stop `10160`, 84900 s, `pickup_type = 1`, distance `15237.1`). Flyway's startup log shows the datasource URL with `reWriteBatchedInserts=true`, and `shapes` took 7.7 s, the same as earlier runs with that flag. A failed import through the importer (rollback) has not been tested yet (to confirm in the tests).
+**Loader moved into the Spring app (confirmed, one run).** The load now lives in the `GtfsScheduleImporter` bean (`importFrom(Path directory)`), which gets its `JdbcTemplate` and transaction manager from Spring instead of building its own. Run once through a temporary runner under the `import-check` profile: `Committed`, all ten counts match, and trip `10000010`'s first and last `stop_times` rows read back exactly as before (sequence 1, stop `10047`, 82080 s, `drop_off_type = 1`, distance `0.0`; sequence 55, stop `10160`, 84900 s, `pickup_type = 1`, distance `15237.1`). Flyway's startup log shows the datasource URL with `reWriteBatchedInserts=true`, and `shapes` took 7.7 s, the same as earlier runs with that flag.
+
+**Import logbook (`feed_versions`) confirmed (four runs, Nov 28).** Every call to `GtfsScheduleImporter.importFrom(directory, sourceUrl, zipSha256)` now writes one `feed_versions` row: `LOADING` is inserted and committed first (outside the load transaction), the load and the switch to `ACTIVE` commit together in one transaction, and a failure marks the row `FAILED` with the most specific cause and rethrows. Results:
+
+- Three good loads (ids 1–3): each new row became `ACTIVE` and the previous `ACTIVE` row became `SUPERSEDED`, so there was always exactly one `ACTIVE` row. `import_finished_at` was about 51 s after `import_started_at`, as expected with `clock_timestamp()` (with `now()` it would have equalled the transaction's start).
+- A load from a missing folder (id 4): `TRUNCATE` ran (logged 10 ms), then `agency.txt` failed to open. The runner printed `Rolled back: Error opening agency.txt`; all ten tables still had their full counts and trip `10000010` read back unchanged, so the `TRUNCATE` was rolled back too. **This is the first rollback test through the importer itself.** Row 4 was `FAILED` with `error_message = java.nio.file.NoSuchFileException: data\gtfs\does-not-exist\agency.txt` (the last `Caused by`, not the outer wrapper), and row 3 stayed `ACTIVE`.
+- `source_url` and `zip_sha256` hold placeholders for now (the folder's `file:` URI and `local-folder`); real values come with the download step.
+
+**Feed version info saved (confirmed, one run, Nov 28).** `importFrom` now reads `feed_info.txt` right after inserting the `LOADING` row and saves its `feed_version`, `feed_start_date` and `feed_end_date` into `feed_versions.publisher_version`, `feed_start_date` and `feed_end_date` (in autocommit, so a failed load still shows which version failed). Row 5 read back as `ACTIVE`, `S1000528`, 2026-11-20 to 2026-12-20; rows 1–4 (imported before the change) have `NULL` there. `feed_info.txt` is optional in GTFS, so a missing file leaves the three columns `NULL` instead of failing; a file with other than exactly one data row fails the import (the missing-file path is not tested yet; to cover in the tests).
 
 ## Interview Q&A: the schedule loader
 
@@ -360,6 +370,15 @@ The body of the `main`'s transaction moved into one method, `GtfsScheduleImporte
 
 **Why doesn't the importer catch its own exceptions?**
 If it caught and printed them, the caller would think the import succeeded. Letting the exception go up means the transaction rolls back and the caller decides what to do: today the check runner prints "Rolled back", and later the import flow will mark that feed version as failed.
+
+**How does the app know which schedule is loaded, and what happens when an update fails?**
+Every import writes a row in `feed_versions`: `LOADING` when it starts, then `ACTIVE` or `FAILED`; a newer `ACTIVE` import turns the old one into `SUPERSEDED`. A unique partial index allows only one `ACTIVE` row. I tested a failure by importing from a folder that doesn't exist: the tables had already been truncated, but everything rolled back, the old schedule stayed `ACTIVE` with all its rows, and the failed row stored the real cause (`NoSuchFileException ... agency.txt`).
+
+**Why is the `LOADING` row saved outside the load transaction, but `ACTIVE` inside it?**
+If `LOADING` were inside, a failed load would roll it back too and leave no record that anything was tried. `ACTIVE` goes inside so that the new schedule and the "this one is active" mark are saved together: there's never a moment where the tables hold one schedule and `feed_versions` points at another.
+
+**Why `clock_timestamp()` and not `now()` for the finish time?**
+In PostgreSQL, `now()` is the time the current transaction started. The `ACTIVE` update runs at the end of a ~50-second transaction, so `now()` would record the start time as the finish time. `clock_timestamp()` is the actual time of the statement.
 
 ## Open Decisions
 
@@ -427,6 +446,8 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [x] Confirm why clearing a full schedule with `DELETE` takes ~200 s (`DELETE FROM stops`: 242.9 s; `TRUNCATE`: 0.019 s).
 - [x] Replace the `DELETE`s with `TRUNCATE` in the loader (full reload back to ~46 s).
 - [x] Move the loader into the Spring app as the `GtfsScheduleImporter` bean (same counts and read-back; whole import 44.5 s).
+- [x] Save the feed's version and dates from `feed_info.txt` in `feed_versions` (`S1000528`, 2026-11-20 to 2026-12-20).
+- [x] Record every import in `feed_versions` (`LOADING` → `ACTIVE` / `FAILED`, old `ACTIVE` → `SUPERSEDED`); failure test confirmed the rollback through the importer.
 - [ ] Read the GTFS-Realtime reference and test the live feed once API access is available.
 
 ## Reference

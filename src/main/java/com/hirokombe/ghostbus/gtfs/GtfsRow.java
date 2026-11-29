@@ -62,6 +62,14 @@ public class GtfsRow {
         return parseDate(column, required(column));
     }
 
+    public LocalDate optionalDate(String column) {
+        String value = optional(column);
+        if (value == null) {
+            return null;
+        }
+        return parseDate(column, value);
+    }
+
     public boolean requiredBoolean(String column) {
         return parseBoolean(column, required(column));
     }

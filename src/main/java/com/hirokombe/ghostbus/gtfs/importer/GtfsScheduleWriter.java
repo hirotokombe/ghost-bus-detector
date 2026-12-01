@@ -1,4 +1,4 @@
-package com.hirokombe.ghostbus.gtfs;
+package com.hirokombe.ghostbus.gtfs.importer;
 
 import com.hirokombe.ghostbus.gtfs.model.*;
 import org.apache.commons.csv.CSVFormat;

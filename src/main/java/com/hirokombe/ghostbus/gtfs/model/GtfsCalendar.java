@@ -29,4 +29,21 @@ public record GtfsCalendar(String serviceId,
                 row.requiredDate("end_date")
         );
     }
+
+    // True if date is in [startDate, endDate] and its weekday is ticked; ignores calendar_dates
+    public boolean coversDate(LocalDate date) {
+        if (date.isBefore(startDate) || date.isAfter(endDate)) {
+            return false;
+        }
+
+        return switch (date.getDayOfWeek()) {
+            case MONDAY -> monday;
+            case TUESDAY -> tuesday;
+            case WEDNESDAY -> wednesday;
+            case THURSDAY -> thursday;
+            case FRIDAY -> friday;
+            case SATURDAY -> saturday;
+            case SUNDAY -> sunday;
+        };
+    }
 }

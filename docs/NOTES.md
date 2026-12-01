@@ -158,9 +158,64 @@ The app's first automatic download (step 13c) brought a newer schedule than the 
 | `stop_times` | 2,901,867 | 4,416,101 |
 
 - Valid 2026-11-27 to 2026-12-20 (the earlier one: 2026-11-20 to 2026-12-20).
-- **About 50% more trips and stop times.** Why is not checked yet (to confirm: maybe more service patterns over the holiday period).
+- **About 50% more trips and stop times.** Likely cause: "twin" trips (see Calendar in `S1000530` below; to confirm with a count).
 - **Trip `10000010` no longer exists**, so trip IDs really do change between versions, as the schema assumed (tracking history copies schedule facts instead of pointing at `trips`).
 - OC Transpo republishes often: the Mobility Database lists copies from Nov 13, Nov 19 and Nov 21, 2026, before this one.
+
+### Calendar in `S1000530` (checked Nov 30, 2026)
+
+Checked with SQL against the loaded schedule (`feed_versions` row 6, `S1000530`, still `ACTIVE` on Nov 30).
+
+**Service IDs are reshuffled between versions.** In `S1000528`, service `1` was Sunday-only; in `S1000530`, it is Wednesday-only, and Sunday is `5` and `6`. Like trip IDs, service IDs must never be hard-coded in the app.
+
+**`calendar.txt` (23 services):**
+
+| Days | Services | Date range |
+| --- | --- | --- |
+| Monday only | `2`, `7`, `16` | Nov 27 – Dec 19 |
+| Tuesday only | `8`, `11` | Nov 27 – Dec 19 |
+| Wednesday only | `1`, `4` | Nov 27 – Dec 19 |
+| Thursday only | `3`, `12`, `14` | Nov 27 – Dec 19 |
+| Friday only | `10`, `15` | Nov 27 – Dec 19 |
+| Saturday only | `9`, `13` | Nov 27 – Dec 19 |
+| Sunday only | `5`, `6` | Nov 27 – Dec 19 |
+| Mon–Fri | `SEPT26-TCFDFri-Weekday-02`, `SEPT26-TRILLTP-Weekday-01` | Nov 27 – Dec 18 |
+| Mon–Fri | `SEPT26-TCFDMth-Weekday-01` | Nov 27 – Dec 17 |
+| Saturday | `SEPT26-TCFDSat-Saturday-01`, `SEPT26-TRILSAT-Saturday-02` | Nov 28 – Dec 19 |
+| Sunday | `SEPT26-TCFDSun-Sunday-01`, `SEPT26-TRILSUN-Sunday-02` | Nov 27 – Dec 13 |
+
+**`calendar_dates.txt` (66 exceptions):**
+
+- The same four services still exist **only** in `calendar_dates.txt`: `SEPT26-CFDSU-Sunday-03`, `SEPT26-CFDMTh-Weekday-03`, `SEPT26-CFDFri-Weekday-03`, `SEPT26-CFDSA-Saturday-03`.
+- **Line 1 replacement schedule, now Sat Nov 28 – Sat Dec 5:** the regular `TCFD` services are REMOVED and the `CFD…-03` services ADDED (`CFDSA-03` Nov 28 and Dec 5, `CFDSU-03` Nov 29, `CFDMTh-03` four days Nov 30 – Dec 3, `CFDFri-03` Dec 4).
+- **Numbered services for the same weekday take turns.** Sunday: `6` is REMOVED on Dec 6 and 13, so it runs only Nov 29; `5` is REMOVED on Nov 29 and runs Dec 6 and 13, where it also has redundant ADDED rows.
+- **Service `7` (Monday) is likely never run:** it is REMOVED on three dates from Nov 30 to Dec 14, matching the three Mondays in its range (to confirm with the planner code). Other numbered services may be the same (to confirm).
+- **Nothing runs on Sunday, Dec 20**, although `feed_end_date` is Dec 20: every Sunday range ends by Dec 19 and no exception mentions Dec 20. The planner must handle a date with no trips.
+
+**Services worked out by hand with the planner rule (expected values for tests):**
+
+| Service day | Services that run |
+| --- | --- |
+| Sun 2026-11-29 | `6`, `SEPT26-TRILSUN-Sunday-02`, `SEPT26-CFDSU-Sunday-03` |
+| Mon 2026-11-30 | `2`, `SEPT26-TRILLTP-Weekday-01`, `SEPT26-CFDMTh-Weekday-03` |
+
+- Nov 29 shows all three kinds: in `calendar` and not removed (`6`, `TRILSUN`), in `calendar` but REMOVED (`5`, `TCFDSun`), and ADDED with no `calendar` row (`CFDSU-03`).
+- Nov 30 has a redundant ADDED row: `2` is Monday in `calendar` and is also ADDED on Nov 30. It must be counted once.
+- **Confirmed in code (Nov 30):** `ServiceCalendar.activeServiceIds` returns exactly these two sets in `ServiceCalendarTest`, which uses a real slice of this feed (10 `calendar` rows, 13 `calendar_dates` rows). The same tests confirm Sun Dec 13 → `5`, `SEPT26-TCFDSun-Sunday-01`, `SEPT26-TRILSUN-Sunday-02` (the last day of a range counts; `6` is REMOVED), and no services on Thu Nov 26 (the day before every range starts) or Sun Dec 20.
+
+**Twin trips.** The same route, headsign and times appear under different service and trip IDs, one per week variant: route 75 to Rideau 23:01 → 24:03 is trip `734010` (service `6`) and `36792160` (service `5`); route 61 to Rideau 23:17 → 24:42 is `11510010` (`6`) and `11229160` (`5`). This probably explains the ~50% more trips (to confirm with a count).
+
+**Example trips for service day Sunday 2026-11-29 (service `6`):**
+
+| Trip | Route | Headsign | First departure | Last arrival | Real times (`America/Toronto`, EST) |
+| --- | --- | --- | --- | --- | --- |
+| `11510010` | 61 | Rideau | 23:17 | 24:42 | Sun Nov 29 11:17 p.m. → Mon Nov 30 12:42 a.m. (crosses midnight) |
+| `18477010` | 14 | St-Laurent | 86400 (24:00:00) | 89100 (24:45:00) | Mon Nov 30 12:00 a.m. → 12:45 a.m. (starts exactly at 24:00) |
+| `34669010` | 75 | Rideau | 86460 (24:01:00) | 90180 (25:03:00) | Mon Nov 30 12:01 a.m. → 1:03 a.m. (starts after midnight, ends past 25:00) |
+
+- All three have `service_date = 2026-11-29`, although they run (or finish) on Monday.
+- Trip `11229160` (service `5`, twin of `11510010`) must **not** be planned for Nov 29, because service `5` is REMOVED that day.
+- `11510010`'s times were read in minutes from IntelliJ's interval display; the other two are raw seconds.
 
 ### File format
 
@@ -224,6 +279,8 @@ GTFS marks the kind of location with `location_type` (0 = stop/platform, 1 = sta
 - **All 73,559 trips passed the foreign keys:** every trip's `route_id` and `service_id` exists, and every non-empty `shape_id` exists in `shape_definitions`.
 
 ### Calendar
+
+This section describes the older schedule `S1000528`. For the active schedule, see "Calendar in `S1000530`" above.
 
 - OC Transpo uses **both** `calendar.txt` and `calendar_dates.txt`.
 
@@ -368,6 +425,10 @@ This matches the explanation: deleting a stop makes PostgreSQL check that no `st
 
 **Automated tests (confirmed, Nov 28): 32 pass in ~16 s with `mvnw test`.** `GtfsTimeTest` (19 runs), `GtfsCsvReaderTest` (8: header names, BOM, UTF-8 accents, quoted commas, blank/missing → `null`, "required" error text with file/line/column, typed values, boolean rejection), `GtfsScheduleImporterTest` (4, Testcontainers + a 9-file fake feed in `src/test/resources/gtfs/tiny/`: all ten counts and `ACTIVE`/`TEST-1`; `25:30:00` → 91800; second import supersedes the first; a broken copy fails on `trips_route_id_fkey` and the previous schedule stays), `contextLoads` (1). The test database now uses `postgis/postgis:17-3.7` (PostgreSQL 17.12), the same image as `compose.yaml`; with `postgres:latest` it had been PostgreSQL 19.0, newer than Flyway has verified. The temporary `main` methods and `ScheduleImportCheck` were deleted. Running Maven from the terminal needs `JAVA_HOME` set (IntelliJ's JDK: `C:\Users\Hiroto\.jdks\temurin-25.0.5.1`). Possible later improvement (not needed now): ask the server whether the file changed (HTTP `ETag` / `If-None-Match`) before downloading.
 
+**Packages reorganised (confirmed, Nov 30).** The `gtfs` package is now split by job: `gtfs` keeps the file reading (`GtfsCsvReader`, `GtfsRow`, `GtfsTime`), `gtfs.model` the records, `gtfs.importer` everything that gets the schedule into the database (`GtfsFeedDownloader`, `DownloadedFeed`, `GtfsScheduleUpdater`, `GtfsScheduleImporter`, `GtfsScheduleWriter`, `FeedVersionRepository`, `GtfsScheduleJob`), and `gtfs.calendar` the calendar logic. Moved with IntelliJ's Move refactoring; `GtfsScheduleImporterTest` moved to `gtfs.importer` too. All tests still pass, and the importer's log lines now come from `c.h.g.g.importer.GtfsScheduleImporter`.
+
+**Which services run on a date (confirmed, Nov 30): 37 tests pass in ~17 s with `.\mvnw test`.** `ServiceCalendar` (package `gtfs.calendar`, plain Java, no Spring) takes the `calendar` and `calendar_dates` rows once. It keeps a copy of the calendar rows and groups the exceptions by date (`Collectors.groupingBy`), so `activeServiceIds(date)` loops over the 23 weekly rows and then only that date's exceptions (`getOrDefault(date, List.of())`). The weekly check lives on the record: `GtfsCalendar.coversDate(date)` (date in `[startDate, endDate]` and its weekday ticked; ignores exceptions). The weekday is read with a switch over `DayOfWeek` with no `default`, so the compiler checks all seven days are covered. Exceptions are applied after the weekly matches (`ADDED = 1` adds, `REMOVED = 2` removes, anything else throws); a `Set` makes a redundant ADDED row harmless. `ServiceCalendarTest` has 5 tests on the real slice of `S1000530` described above. Bugs the tests or review caught on the way: the date range was checked with `&&` (a date can't be before the start *and* after the end, so the range was ignored), and the two exception types were swapped at first.
+
 ## Interview Q&A: the schedule loader
 
 Short answers to questions an interviewer might ask about the loader. All numbers are from the measurements above.
@@ -431,6 +492,17 @@ A Spring `@Scheduled` job checks 10 seconds after startup and then every 6 hours
 
 **How did you test the loader?**
 Unit tests for the CSV reader and time parsing run in milliseconds with in-memory text. The importer is tested against a real PostgreSQL (the same PostGIS image as production) started by Testcontainers, with a nine-file fake feed I wrote so every expected value is known: a platform listed before its station, a service that exists only in `calendar_dates.txt`, a time past midnight. One test imports a broken copy and checks that the previous schedule survives and the failure is recorded.
+
+## Interview Q&A: the daily planner
+
+**How does the app decide which trips should run on a given day?**
+First it works out which `service_id`s run that day, then takes the trips with those services. A service runs if its weekly pattern in `calendar.txt` covers the date and the date isn't removed in `calendar_dates.txt`, or if the date is added for it. OC Transpo relies heavily on the exceptions: in the current schedule, Sunday service `5` is removed on Nov 29 and service `6` runs instead, and Line 1's replacement services exist only as added dates. Reading `calendar.txt` alone would expect trips that were never planned and report them as ghosts.
+
+**Why is the calendar rule plain Java instead of a SQL query?**
+It's a small, pure function of about 90 rows, so plain Java makes it fast to unit-test with exact inputs (five tests run in a few milliseconds, no database) and reusable by a trip planner that works on the same data. The heavy part, finding each trip's times among 4.4 million `stop_times` rows, stays in SQL.
+
+**How did you choose the test cases?**
+From the real feed: I queried the active schedule and picked dates that each hit one rule, such as a Sunday with a removed service and an added-only one, a Monday with a redundant added row, the last day of a range, the day before every range starts, and a date the feed claims to cover but where nothing runs. A wrong `&&` in the date-range check made the "day before" test fail with the services that shouldn't have run, which pointed straight at the bug.
 
 ## Open Decisions
 
@@ -503,6 +575,10 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [x] Download the zip automatically, hash it with SHA-256, read it without unzipping, and skip the import if unchanged.
 - [x] Save the feed's version and dates from `feed_info.txt` in `feed_versions` (`S1000528`, 2026-11-20 to 2026-12-20).
 - [x] Record every import in `feed_versions` (`LOADING` → `ACTIVE` / `FAILED`, old `ACTIVE` → `SUPERSEDED`); failure test confirmed the rollback through the importer.
+- [x] Check the calendar of the active schedule `S1000530` and work out which services run on Sun Nov 29 and Mon Nov 30, with example trips past midnight (expected values for the planner tests).
+- [x] Split the `gtfs` package into `gtfs` (reading), `gtfs.model`, `gtfs.importer` and `gtfs.calendar`.
+- [x] `ServiceCalendar`: which services run on a date, with 5 unit tests on real feed data (37 tests pass).
+- [ ] Turn GTFS seconds into real `America/Toronto` times, including clock-change days.
 - [ ] Read the GTFS-Realtime reference and test the live feed once API access is available.
 
 ## Reference

@@ -1,5 +1,7 @@
-package com.hirokombe.ghostbus.gtfs;
+package com.hirokombe.ghostbus.gtfs.importer;
 
+import com.hirokombe.ghostbus.gtfs.GtfsCsvReader;
+import com.hirokombe.ghostbus.gtfs.GtfsRow;
 import com.hirokombe.ghostbus.gtfs.model.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

@@ -429,6 +429,17 @@ This matches the explanation: deleting a stop makes PostgreSQL check that no `st
 
 **Which services run on a date (confirmed, Nov 30): 37 tests pass in ~17 s with `.\mvnw test`.** `ServiceCalendar` (package `gtfs.calendar`, plain Java, no Spring) takes the `calendar` and `calendar_dates` rows once. It keeps a copy of the calendar rows and groups the exceptions by date (`Collectors.groupingBy`), so `activeServiceIds(date)` loops over the 23 weekly rows and then only that date's exceptions (`getOrDefault(date, List.of())`). The weekly check lives on the record: `GtfsCalendar.coversDate(date)` (date in `[startDate, endDate]` and its weekday ticked; ignores exceptions). The weekday is read with a switch over `DayOfWeek` with no `default`, so the compiler checks all seven days are covered. Exceptions are applied after the weekly matches (`ADDED = 1` adds, `REMOVED = 2` removes, anything else throws); a `Set` makes a redundant ADDED row harmless. `ServiceCalendarTest` has 5 tests on the real slice of `S1000530` described above. Bugs the tests or review caught on the way: the date range was checked with `&&` (a date can't be before the start *and* after the end, so the range was ignored), and the two exception types were swapped at first.
 
+**GTFS seconds → real moments (confirmed, Dec 1): 48 tests pass in ~16 s with `.\mvnw test`.** Record `ServiceDay(LocalDate date, ZoneId zone)` in `gtfs.calendar`. `start()` = noon on `date` in `zone` (`date.atTime(LocalTime.NOON).atZone(zone).toInstant()`) minus exactly 12 hours (`Duration.ofHours(12)`, applied to the `Instant`, so it counts real hours, not clock hours). `at(seconds)` = `start()` plus the seconds; negative seconds throw `IllegalArgumentException`. Results are `Instant`s, matching the `TIMESTAMPTZ` columns in `trip_statuses`. The zone is passed in (the feed says `Canada/Eastern` = `America/Toronto`), not hard-coded. `ServiceDayTest`: one parameterized test with 10 lines plus `rejectsNegativeSeconds` (11 runs):
+
+| Service date | GTFS seconds | Real moment | What it checks |
+| --- | --- | --- | --- |
+| 2026-11-29 | 0 / 28800 | 00:00 / 08:00 EST | Normal day: start point is midnight |
+| 2026-11-29 | 83820 / 86400 / 88800 / 90180 | Nov 29 23:17, Nov 30 00:00 / 00:40 / 01:03 EST | Real trips `11510010`, `18477010`, the 24:40:00 example, `34669010` |
+| 2026-11-01 (fall back) | 0 / 28800 | 01:00 EDT / 08:00 EST | Start point is 1:00 a.m.; counting from midnight would give 07:00 |
+| 2027-03-14 (spring forward) | 0 / 28800 | Mar 13 23:00 EST / 08:00 EDT | Start point is 11:00 p.m. the day before; counting from midnight would give 09:00 |
+
+Expected values were cross-checked with Python's `zoneinfo` before writing the tests. Expected moments are written with an explicit UTC offset (`-05:00` / `-04:00`) because on the fall-back day 1:00 a.m. happens twice.
+
 ## Interview Q&A: the schedule loader
 
 Short answers to questions an interviewer might ask about the loader. All numbers are from the measurements above.
@@ -504,6 +515,9 @@ It's a small, pure function of about 90 rows, so plain Java makes it fast to uni
 **How did you choose the test cases?**
 From the real feed: I queried the active schedule and picked dates that each hit one rule, such as a Sunday with a removed service and an added-only one, a Monday with a redundant added row, the last day of a range, the day before every range starts, and a date the feed claims to cover but where nothing runs. A wrong `&&` in the date-range check made the "day before" test fail with the services that shouldn't have run, which pointed straight at the bug.
 
+**How do you turn a GTFS time like `25:30:00` into a real timestamp, and what about daylight saving time?**
+GTFS times count from "noon minus 12 hours" on the service date, in the agency's time zone. So I take noon on that date in `America/Toronto`, convert it to an exact `Instant`, subtract 12 real hours, and add the seconds. On normal days that start point is midnight. On the fall-back day it's 1:00 a.m. and on the spring-forward day it's 11:00 p.m. the evening before; counting from midnight instead would put every trip after 2 a.m. an hour off (8:00 would come out as 7:00 or 9:00). The tests cover both clock-change days with explicit UTC offsets.
+
 ## Open Decisions
 
 - **Buses only, or buses and O-Train?** Rail lines are `route_type = 0` and buses `3`, so either choice is easy to filter. Undecided until the realtime feed shows whether O-Train vehicles appear in it.
@@ -578,7 +592,8 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [x] Check the calendar of the active schedule `S1000530` and work out which services run on Sun Nov 29 and Mon Nov 30, with example trips past midnight (expected values for the planner tests).
 - [x] Split the `gtfs` package into `gtfs` (reading), `gtfs.model`, `gtfs.importer` and `gtfs.calendar`.
 - [x] `ServiceCalendar`: which services run on a date, with 5 unit tests on real feed data (37 tests pass).
-- [ ] Turn GTFS seconds into real `America/Toronto` times, including clock-change days.
+- [x] Turn GTFS seconds into real `America/Toronto` times, including both clock-change days (`ServiceDay`, 11 test runs; 48 tests pass).
+- [ ] Find each planned trip's first departure and last arrival in one query on `stop_times` (and time it).
 - [ ] Read the GTFS-Realtime reference and test the live feed once API access is available.
 
 ## Reference

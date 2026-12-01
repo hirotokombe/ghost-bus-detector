@@ -4,7 +4,7 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 
 > **Not affiliated with OC Transpo or the City of Ottawa.** This is an independent personal project that uses OC Transpo's public open data.
 
-**Status:** in development. The schedule database and the static schedule loader are done (it downloads and reloads OC Transpo's schedule by itself, with automated tests). Working out each day's planned service is in progress: the calendar rules (which services run on a date) are done and tested; converting schedule times to real clock times, overnight trips and the daily trip list come next, then the realtime poller, trip state engine, REST API and live map. See [Roadmap](#roadmap).
+**Status:** in development. The schedule database and the static schedule loader are done (it downloads and reloads OC Transpo's schedule by itself, with automated tests). Working out each day's planned service is in progress: the calendar rules (which services run on a date) and the conversion of schedule times to real clock times (including daylight-saving days) are done and tested; the daily trip list comes next, then the realtime poller, trip state engine, REST API and live map. See [Roadmap](#roadmap).
 
 ---
 
@@ -123,7 +123,7 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 .\mvnw test          # Windows (PowerShell; .\mvnw.cmd test also works)
 ```
 
-37 tests: unit tests for the CSV reader, GTFS times and the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`) into a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download off. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
+48 tests: unit tests for the CSV reader, GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar) and the conversion of schedule times to real moments (including both daylight-saving change days), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`) into a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download off. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
 
 ### Useful commands
 
@@ -148,7 +148,7 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 | `Migration checksum mismatch` | A migration file that already ran was edited | Locally: `docker compose down -v` and restart. Never edit a migration that has run anywhere else; add a new one |
 | `NoSuchFileException` or `FileNotFoundException` for a `.txt` file | The GTFS files aren't in `data/gtfs/GTFSExport/`, or the run's working directory isn't the project root | Unzip the feed there; set the run configuration's working directory to the project root |
 | `Error downloading https://...GTFSExport.zip` or `HTTP 4xx/5xx from ...` | No internet connection, or OC Transpo moved or blocked the file | Check the address in a browser; update `ghostbus.gtfs.schedule-url` if it moved |
-| `JAVA_HOME environment variable is not defined correctly` | Running `mvnw` from a terminal that doesn't know where Java is | Set `JAVA_HOME` to your JDK folder (for this window or permanently in Windows' environment variables), or run from IntelliJ's Maven panel |
+| `JAVA_HOME environment variable is not defined correctly` | Running `mvnw` from a terminal that doesn't know where Java is | For this window: `$env:JAVA_HOME = "C:\path\to\jdk-25"`. Permanently: `setx JAVA_HOME "C:\path\to\jdk-25"` (new terminals only). Or run from IntelliJ's Maven panel |
 | `The term 'mvnw' is not recognized` (PowerShell) | PowerShell doesn't run programs from the current folder by name | Type `.\mvnw` instead of `mvnw` |
 | `Package statement is not allowed in compact source files` | Some fields or methods ended up outside the `class { ... }` block (a missing class line or an extra `}`), so Java 25 reads the file as a "compact source file" | Wrap everything in the class; don't remove the `package` line |
 | A `feed_versions` row is stuck on `LOADING` | The app was stopped during an import | Nothing to do: the next check marks it `FAILED` ("Interrupted") |
@@ -174,6 +174,7 @@ src/main/java/com/hirokombe/ghostbus/
       FeedVersionRepository.java  Records every import attempt in feed_versions
     calendar/                   What runs on a date
       ServiceCalendar.java        Which service_ids run on a date (calendar + calendar_dates rules)
+      ServiceDay.java             GTFS seconds -> real moments ("noon minus 12 hours", safe on clock-change days)
   benchmark/                  JPA loading benchmark, runs only with the jpa-benchmark profile
 src/test/resources/gtfs/tiny/  A nine-file fake GTFS feed for the importer tests
 src/main/resources/
@@ -198,6 +199,7 @@ Details and trade-offs are in [`docs/DATABASE.md`](docs/DATABASE.md).
 - **Download once, reload only when the schedule changed.** The app downloads OC Transpo's zip, computes its SHA-256 in the same pass, and skips the import if it matches the active schedule's (a skipped check takes about 5 s instead of about a minute). The files are read straight out of the zip, without unzipping to disk.
 - **The importer doesn't care where the files come from.** `GtfsScheduleImporter.importFrom(Path)` takes a folder, gets its database access from Spring, and lets failures propagate to the caller after rolling back, so the same code can run from a startup check, a weekly job or a test.
 - **Calendar exceptions are not optional.** OC Transpo's weekly calendar alone would plan trips that never run: in the current schedule, some services are removed on every date in their range, and Line 1's replacement services exist only as added dates. `ServiceCalendar` applies both files, is plain Java (no database) so it's quick to unit-test, and its tests use dates taken from the real calendar.
+- **Daylight saving time handled the way GTFS defines it.** Schedule times count from "noon minus 12 hours" on the service date, not from midnight. On the two clock-change days that start point is 1:00 a.m. or 11:00 p.m. the evening before; counting from midnight would put every trip after 2 a.m. an hour off. `ServiceDay` does the arithmetic on exact instants, and its tests cover both change days.
 - **No foreign keys from tracking history into the schedule.** Trip IDs (and even service IDs) can change with each schedule version, so trip statuses copy the few schedule facts they need instead of pointing at rows that will be replaced.
 
 ## Measured so far
@@ -233,9 +235,9 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] Database schema and indexes ([`docs/DATABASE.md`](docs/DATABASE.md))
 - [x] Static schedule loader: downloads OC Transpo's zip itself every 6 hours, reloads only when it changed, in one transaction, with every attempt recorded; automated tests
 - [ ] Today's planned service (in progress)
-   - [x] Calendar rules: which services run on a date (`calendar` + `calendar_dates`), tested on the real calendar
-   - [ ] Schedule times to real clock times (overnight trips, daylight-saving days)
-   - [ ] Daily list of planned trips in `trip_statuses`
+    - [x] Calendar rules: which services run on a date (`calendar` + `calendar_dates`), tested on the real calendar
+    - [x] Schedule times to real clock times (overnight trips, daylight-saving days)
+    - [ ] Daily list of planned trips in `trip_statuses`
 - [ ] Realtime poller (waiting on OC Transpo API access)
 - [ ] Trip state engine
 - [ ] REST API

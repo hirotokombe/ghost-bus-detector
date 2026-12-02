@@ -16,7 +16,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "ghostbus.gtfs.update-enabled=false")
+@SpringBootTest(properties = {"ghostbus.gtfs.update-enabled=false", "ghostbus.planner.enabled=false"})
 class DailyPlannerTest {
 
     private static final Path TINY_FEED = Path.of("src/test/resources/gtfs/tiny");

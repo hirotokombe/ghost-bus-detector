@@ -15,5 +15,7 @@ spring:
         order_inserts: true         # sort pending INSERTs by table so batches stay full
 
 ghostbus:
+  planner:
+    enabled: false
   gtfs:
     update-enabled: false

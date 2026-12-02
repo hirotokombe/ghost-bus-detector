@@ -4,7 +4,7 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 
 > **Not affiliated with OC Transpo or the City of Ottawa.** This is an independent personal project that uses OC Transpo's public open data.
 
-**Status:** in development. The schedule database and the static schedule loader are done (it downloads and reloads OC Transpo's schedule by itself, with automated tests). Working out each day's planned service is in progress: the calendar rules (which services run on a date) and the conversion of schedule times to real clock times (including daylight-saving days) are done and tested; the daily trip list comes next, then the realtime poller, trip state engine, REST API and live map. See [Roadmap](#roadmap).
+**Status:** in development. The schedule loader (downloads and reloads OC Transpo's schedule by itself) and the daily planner are done and tested. Every 15 minutes the app works out yesterday's and today's planned trips (calendar plus exceptions, real clock times including daylight-saving days) and records each one as `SCHEDULED`: 8,213 trips on a weekday. Next come the realtime poller (waiting on OC Transpo API access), trip state engine, REST API and live map. See [Roadmap](#roadmap).
 
 ---
 
@@ -105,6 +105,14 @@ docker compose exec db psql -U ghostbus -d ghostbus -c "SELECT id, status, publi
 
 To turn the automatic check off (for example while working offline), set `ghostbus.gtfs.update-enabled: false`.
 
+### 4. Each day's trips are planned by themselves
+
+About 30 seconds after startup, and then every 15 minutes, the app records yesterday's and today's planned trips in `trip_statuses` as `SCHEDULED` (log lines like `Planned 8213 trips on 3 services for 2026-12-01 in 275 ms`). Running again adds nothing new for trips already recorded. Settings are under `ghostbus.planner` and `ghostbus.time-zone`. To see what was planned:
+
+```bash
+docker compose exec db psql -U ghostbus -d ghostbus -c "SELECT service_date, COUNT(*) FROM trip_statuses GROUP BY service_date ORDER BY service_date;"
+```
+
 ### Optional: rerun the JPA benchmark
 
 The JPA comparison for `stop_times` runs only with the `jpa-benchmark` profile. It loads all of `stop_times.txt` with JPA inside a transaction, prints the time and Hibernate's statement count, then rolls back, so the loaded schedule is unchanged.
@@ -116,14 +124,14 @@ The JPA comparison for `stop_times` runs only with the `jpa-benchmark` profile. 
 
 In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration, and clear it afterwards. The profile turns off the web server and Docker Compose support, so start the database first (step 1).
 
-### 4. Run the tests
+### 5. Run the tests
 
 ```bash
 ./mvnw test          # macOS / Linux
 .\mvnw test          # Windows (PowerShell; .\mvnw.cmd test also works)
 ```
 
-48 tests: unit tests for the CSV reader, GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar) and the conversion of schedule times to real moments (including both daylight-saving change days), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`) into a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download off. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
+62 tests: unit tests for the CSV reader, GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar) and the conversion of schedule times to real moments (including both daylight-saving change days), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`) and plan its trips into `trip_statuses` into a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download and the planner job off. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
 
 ### Useful commands
 
@@ -150,7 +158,9 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 | `Error downloading https://...GTFSExport.zip` or `HTTP 4xx/5xx from ...` | No internet connection, or OC Transpo moved or blocked the file | Check the address in a browser; update `ghostbus.gtfs.schedule-url` if it moved |
 | `JAVA_HOME environment variable is not defined correctly` | Running `mvnw` from a terminal that doesn't know where Java is | For this window: `$env:JAVA_HOME = "C:\path\to\jdk-25"`. Permanently: `setx JAVA_HOME "C:\path\to\jdk-25"` (new terminals only). Or run from IntelliJ's Maven panel |
 | `The term 'mvnw' is not recognized` (PowerShell) | PowerShell doesn't run programs from the current folder by name | Type `.\mvnw` instead of `mvnw` |
+| Many tests error with `ApplicationContext failure threshold (1) exceeded` | Spring couldn't start the app for the tests (often a missing or mis-indented setting in `application.yaml`); this line only repeats the first failure | Scroll up to the first failing test and read its last `Caused by:` |
 | `Package statement is not allowed in compact source files` | Some fields or methods ended up outside the `class { ... }` block (a missing class line or an extra `}`), so Java 25 reads the file as a "compact source file" | Wrap everything in the class; don't remove the `package` line |
+| `'PT6Ho' is not a valid ISO-8601 duration` (or similar) at startup | A typo in a duration setting in `application.yaml` | Durations look like `PT30S`, `PT15M`, `PT6H` |
 | A `feed_versions` row is stuck on `LOADING` | The app was stopped during an import | Nothing to do: the next check marks it `FAILED` ("Interrupted") |
 
 ---
@@ -175,6 +185,13 @@ src/main/java/com/hirokombe/ghostbus/
     calendar/                   What runs on a date
       ServiceCalendar.java        Which service_ids run on a date (calendar + calendar_dates rules)
       ServiceDay.java             GTFS seconds -> real moments ("noon minus 12 hours", safe on clock-change days)
+      ServiceCalendarRepository.java  Loads calendar and calendar_dates from the database into a ServiceCalendar
+  planner/                    Ghost-bus side: each day's planned trips
+    PlannedTrip.java            One planned trip: route, headsign, first departure, last arrival, last stop
+    PlannedTripRepository.java  Lists the trips of a set of services in one query
+    TripStatusRepository.java   Saves trips as SCHEDULED rows in trip_statuses (safe to run twice)
+    DailyPlanner.java           planDay(date): services -> trips -> SCHEDULED rows
+    DailyPlannerJob.java        Plans yesterday and today 30 s after startup, then every 15 minutes
   benchmark/                  JPA loading benchmark, runs only with the jpa-benchmark profile
 src/test/resources/gtfs/tiny/  A nine-file fake GTFS feed for the importer tests
 src/main/resources/
@@ -223,6 +240,8 @@ From [`docs/NOTES.md`](docs/NOTES.md). Local development machine; only numbers a
 | Same, also recording the import in `feed_versions` | 3,856,963 | 51–52 s (three runs) |
 | Download the newer schedule (~50 MB zip) and load it straight from the zip | 5,402,962 | 60.8 s (4.4 s download + 56.4 s load; one run) |
 | Download again, same SHA-256, import skipped | – | 5.4 s (one run) |
+| List one day's planned trips with start, end and last stop (a Sunday, from 4.4 million stop times) | 4,515 trips | 0.18 s (`EXPLAIN ANALYZE`, one run) |
+| Plan a whole weekday into `trip_statuses` (calendar, trip query, batch insert), inside the app | 8,213 trips | 0.2–0.3 s warm, 0.8 s on the first run after startup |
 | Clear the old schedule first with `DELETE` (all tables full) | 3,856,963 | 247 s (243 s of it in one table) |
 | Clear it with one `TRUNCATE` instead | 3,856,963 | 0.02 s |
 
@@ -234,10 +253,7 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] Study the OC Transpo GTFS static data ([`docs/NOTES.md`](docs/NOTES.md))
 - [x] Database schema and indexes ([`docs/DATABASE.md`](docs/DATABASE.md))
 - [x] Static schedule loader: downloads OC Transpo's zip itself every 6 hours, reloads only when it changed, in one transaction, with every attempt recorded; automated tests
-- [ ] Today's planned service (in progress)
-    - [x] Calendar rules: which services run on a date (`calendar` + `calendar_dates`), tested on the real calendar
-    - [x] Schedule times to real clock times (overnight trips, daylight-saving days)
-    - [ ] Daily list of planned trips in `trip_statuses`
+- [x] Today's planned service: calendar rules tested on the real calendar, real clock times (overnight trips, daylight-saving days), a `SCHEDULED` row per trip for yesterday and today, refreshed every 15 minutes; 62 automated tests
 - [ ] Realtime poller (waiting on OC Transpo API access)
 - [ ] Trip state engine
 - [ ] REST API

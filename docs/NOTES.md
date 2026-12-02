@@ -158,7 +158,7 @@ The app's first automatic download (step 13c) brought a newer schedule than the 
 | `stop_times` | 2,901,867 | 4,416,101 |
 
 - Valid 2026-11-27 to 2026-12-20 (the earlier one: 2026-11-20 to 2026-12-20).
-- **About 50% more trips and stop times.** Likely cause: "twin" trips (see Calendar in `S1000530` below; to confirm with a count).
+- **About 50% more trips and stop times.** Cause confirmed (Dec 1): each numbered service is a full copy of one day's bus timetable under new trip IDs, one copy per week (see "Planned trips query" below).
 - **Trip `10000010` no longer exists**, so trip IDs really do change between versions, as the schema assumed (tracking history copies schedule facts instead of pointing at `trips`).
 - OC Transpo republishes often: the Mobility Database lists copies from Nov 13, Nov 19 and Nov 21, 2026, before this one.
 
@@ -203,7 +203,7 @@ Checked with SQL against the loaded schedule (`feed_versions` row 6, `S1000530`,
 - Nov 30 has a redundant ADDED row: `2` is Monday in `calendar` and is also ADDED on Nov 30. It must be counted once.
 - **Confirmed in code (Nov 30):** `ServiceCalendar.activeServiceIds` returns exactly these two sets in `ServiceCalendarTest`, which uses a real slice of this feed (10 `calendar` rows, 13 `calendar_dates` rows). The same tests confirm Sun Dec 13 → `5`, `SEPT26-TCFDSun-Sunday-01`, `SEPT26-TRILSUN-Sunday-02` (the last day of a range counts; `6` is REMOVED), and no services on Thu Nov 26 (the day before every range starts) or Sun Dec 20.
 
-**Twin trips.** The same route, headsign and times appear under different service and trip IDs, one per week variant: route 75 to Rideau 23:01 → 24:03 is trip `734010` (service `6`) and `36792160` (service `5`); route 61 to Rideau 23:17 → 24:42 is `11510010` (`6`) and `11229160` (`5`). This probably explains the ~50% more trips (to confirm with a count).
+**Twin trips.** The same route, headsign and times appear under different service and trip IDs, one per week variant: route 75 to Rideau 23:01 → 24:03 is trip `734010` (service `6`) and `36792160` (service `5`); route 61 to Rideau 23:17 → 24:42 is `11510010` (`6`) and `11229160` (`5`). Confirmed by counting trips per service (Dec 1): this explains the ~50% more trips.
 
 **Example trips for service day Sunday 2026-11-29 (service `6`):**
 
@@ -440,6 +440,47 @@ This matches the explanation: deleting a stop makes PostgreSQL check that no `st
 
 Expected values were cross-checked with Python's `zoneinfo` before writing the tests. Expected moments are written with an explicit UTC offset (`-05:00` / `-04:00`) because on the fall-back day 1:00 a.m. happens twice.
 
+**Planned trips query (confirmed in the database console, Dec 1).** One query turns a set of service IDs into one row per trip with everything `trip_statuses` copies:
+
+```sql
+SELECT t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_id,
+       MIN(st.departure_time_seconds) AS first_departure,
+       MAX(st.arrival_time_seconds)   AS last_arrival,
+       MAX(st.stop_sequence)          AS last_stop_sequence
+FROM trips t
+JOIN routes r      ON r.route_id = t.route_id
+JOIN stop_times st ON st.trip_id = t.trip_id
+WHERE t.service_id IN (...)
+GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_id;
+```
+
+- **Trips per service (`S1000530`):** every numbered weekday service has the same size (`1`, `2`, `3`, `4`, `8`, `10`, `11`, `14`, `15`, `16`: 7,436 trips each; `7`, `12`: 7,444), Saturday `9`, `13`: 4,715 each, Sunday `5`, `6`: 4,063 each. The named O-Train services have 209–493 each. Totals: 106,804 numbered + 3,796 named = 110,600, the `trips` count. So each numbered service is a full copy of a day's bus timetable, one per week, and only the calendar rules keep the planner from expecting the same bus several times.
+- **Sun Nov 29 (services `6`, `SEPT26-TRILSUN-Sunday-02`, `SEPT26-CFDSU-Sunday-03`): 4,515 trips**, exactly 4,063 + 243 + 209, so every trip has `stop_times` rows. The first bus of that service day is route 75 at 11400 s (3:10 a.m.).
+- **Example trips read back exactly:** `11510010` 83820 → 88920, last stop 75; `18477010` 86400 → 89100, last stop 54; `34669010` 86460 → 90180, last stop 36.
+- **`MIN`/`MAX` are safe for this feed:** across all 110,600 trips, the first stop's departure is always the earliest departure and the last stop's arrival always the latest arrival (0 and 0 exceptions). So the simple `GROUP BY` gives the real start and end times.
+- **O-Train times aren't whole minutes** (e.g. Line 2 trip `107018428` starts at 27155 s = 7:32:35 a.m.); bus times are. `ServiceDay.at()` adds seconds, so this needs nothing special.
+- **Timing (`EXPLAIN ANALYZE`, one run each):** counting the 4,515 trips took **70 ms**: PostgreSQL found the trips with `idx_trips_service_id`, then looked up each trip's stops through the `stop_times` primary key (about 38 rows per trip, index only). The full eight-column query took **176 ms** with a different plan: it read all 4.4 million `stop_times` rows in parallel (3 workers) and hash-joined them with the 4,515 trips. Because it needs the time columns, which aren't in the index, PostgreSQL judged one sequential pass cheaper than 4,515 index lookups plus table reads. Its sort spilled ~3 MB per worker to disk (`external merge`, default `work_mem`), and JIT compilation took 31 ms of the total. At ~0.2 s for a job that runs a couple of times a day, no new index or tuning is needed.
+- **In Java (confirmed, Dec 1): 52 tests pass in ~12 s.** New package `planner` (outside `gtfs`, because the columns are chosen for `trip_statuses`). Record `PlannedTrip(tripId, routeId, routeShortName, tripHeadsign, Integer directionId, int firstDepartureSeconds, int lastArrivalSeconds, int lastStopSequence)`. `PlannedTripRepository.findByServiceIds(Set<String>)` runs the query above with `IN (:serviceIds)` through Spring's `NamedParameterJdbcTemplate` (it expands the set into one `?` per ID), maps each row with a `RowMapper` (`rs.getObject("direction_id", Integer.class)` keeps an empty direction `null`; `rs.getInt` would give 0), and returns `List.of()` without querying for an empty set (`IN ()` is invalid SQL). Ordered by first departure, then trip ID. `PlannedTripRepositoryTest` (4, Testcontainers, tiny feed): `WK` → `T1` 28800 → 29400, last stop 3; `HOL` → `T2` 89400 → 91800 (25:30:00 kept as seconds); both → `T1` then `T2`; no services → empty list.
+
+**Daily planner (confirmed, Dec 1): 62 tests pass in ~11 s.** The pieces, all tested on their own, are chained by `planner.DailyPlanner.planDay(LocalDate)` (`@Service`):
+
+1. `FeedVersionRepository.findActiveId()`: the `ACTIVE` schedule's ID. No active schedule → log a warning, plan nothing, return 0.
+2. `ServiceCalendarRepository.load()` (package `gtfs.calendar`): reads `calendar` and `calendar_dates` back into a `ServiceCalendar`; `activeServiceIds(date)` gives the services running that day.
+3. `PlannedTripRepository.findByServiceIds(services)`: their trips with first departure, last arrival and last stop.
+4. `TripStatusRepository.insertScheduled(new ServiceDay(date, zone), activeId, trips)`: one `SCHEDULED` row per trip in one `batchUpdate`, with real start and end times. `ON CONFLICT (service_date, trip_id) DO NOTHING` makes it safe to run again: no copies, and a status the app has already changed (e.g. `TRACKED`) is never reset. Times are sent as `OffsetDateTime` at UTC; sending `Instant.toString()` (text) into a `TIMESTAMPTZ` column is rejected by the driver.
+5. Returns the number of trips planned and logs `Planned N trips on M services for <date>`.
+
+- The time zone is a setting, `ghostbus.time-zone: America/Toronto` (OC Transpo has one agency in one zone; `agency.txt` says `Canada/Eastern`, the same zone). With several agencies it would come from `agency.agency_timezone` instead.
+- Tests on the tiny feed: `ServiceCalendarRepositoryTest` (3: Tue Dec 1 → `WK`; Fri Dec 25 removed → none; Sat Dec 26 → `HOL` only from `calendar_dates`), `TripStatusRepositoryTest` (3: rows saved with `T2` starting Wed Dec 2 00:50 EST; a second run adds no copies; a `TRACKED` status survives a second run), `DailyPlannerTest` (4: Dec 1 → `T1`; Dec 25 → nothing; Dec 26 → `T2`; no active schedule → 0).
+- A missing or mis-indented `ghostbus.time-zone` stops the whole Spring app from starting, so every database test errors with "ApplicationContext failure threshold exceeded"; the real cause is the last `Caused by` of the first failure.
+- **Runs by itself (confirmed on the real schedule, Dec 1).** `planner.DailyPlannerJob` (`@Component`, `@ConditionalOnProperty(ghostbus.planner.enabled=true)`, `@Scheduled` with `initialDelayString = ${ghostbus.planner.initial-delay}` = `PT30S` and `fixedDelayString = ${ghostbus.planner.interval}` = `PT15M`) plans **yesterday and today** (`LocalDate.now(zone)`, so Ottawa's date), catching and logging any `RuntimeException`. Yesterday is included because its trips past 24:00:00 are still running after midnight. Running every 15 minutes instead of once at midnight covers app restarts, the start of a new day and a schedule that has just finished loading with one rule, and costs under a second per run because `ON CONFLICT DO NOTHING` makes repeats harmless. Tests and the JPA benchmark set `ghostbus.planner.enabled=false`.
+- **Results on `S1000530`, run on Tue Dec 1:** Mon Nov 30 and Tue Dec 1 each got **8,213 trips** on 3 services, exactly as predicted from the calendar (one bus copy 7,436 + Lines 2/4 `TRILLTP` 368 + Line 1 replacement `CFDMTh-03` 409). First service-day start 08:02 UTC = 3:02 a.m. EST; last arrival 08:59 UTC the next day = 3:59 a.m. the following morning (trips past 24:00 stay on their own service day). `planDay` timings: first start 795 ms (Nov 30, cold) and 275 ms (Dec 1); after a restart, with the rows already there, 292 ms and 217 ms. The restart left both counts at 8,213: no copies.
+- The planner ran 30 s after startup, after the schedule job's check: both `@Scheduled` jobs share Spring's single default scheduler thread (`scheduling-1`), so a planning run waits for a running import to finish.
+- A typo found only by starting the real app: `update-interval: PT6Ho` → `'PT6Ho' is not a valid ISO-8601 duration`, and the app refused to start. The tests didn't catch it because they switch the schedule job off, so that setting is never read there.
+- **Not handled yet (to decide later):** when a new schedule with different trip IDs is imported during a day, the rows already planned for that day stay, and the next planner run adds the new IDs beside them. The same bus could then appear twice, and the old ID could later look like a ghost. Needs a rule (e.g. replace still-`SCHEDULED` rows from an older `feed_version_id`) before the state engine relies on it.
+
+**Milestone 4 complete (Dec 1, 62 tests).** Its "done when" asked for unit tests on a normal weekday (`ServiceCalendarTest`, `DailyPlannerTest`), a holiday exception (Nov 29 removed services, Dec 25 in the tiny feed), a trip after midnight (`ServiceDayTest`, `PlannedTripRepositoryTest`) and a daylight-saving change date (`ServiceDayTest`, both directions): all covered.
+
 ## Interview Q&A: the schedule loader
 
 Short answers to questions an interviewer might ask about the loader. All numbers are from the measurements above.
@@ -518,6 +559,18 @@ From the real feed: I queried the active schedule and picked dates that each hit
 **How do you turn a GTFS time like `25:30:00` into a real timestamp, and what about daylight saving time?**
 GTFS times count from "noon minus 12 hours" on the service date, in the agency's time zone. So I take noon on that date in `America/Toronto`, convert it to an exact `Instant`, subtract 12 real hours, and add the seconds. On normal days that start point is midnight. On the fall-back day it's 1:00 a.m. and on the spring-forward day it's 11:00 p.m. the evening before; counting from midnight instead would put every trip after 2 a.m. an hour off (8:00 would come out as 7:00 or 9:00). The tests cover both clock-change days with explicit UTC offsets.
 
+**How fast is building a day's trip list, and did you add an index for it?**
+One query joins `trips`, `routes` and `stop_times` and groups by trip to get each trip's first departure, last arrival and last stop. For a Sunday (4,515 trips) it takes about 0.18 s on 4.4 million `stop_times` rows. `EXPLAIN ANALYZE` showed PostgreSQL using the `trips (service_id)` index planned in the schema, then either looking up each trip's stops by the primary key or, when it needs the time columns, one parallel pass over `stop_times`. It runs a couple of times a day, so I measured it and left it alone instead of adding an index every import would have to maintain.
+
+**What happens if the planner runs twice for the same day?**
+Nothing changes. `trip_statuses` has the key `(service_date, trip_id)`, and the insert uses `ON CONFLICT DO NOTHING`, so a trip already planned is skipped. I chose "do nothing" over "update" on purpose: by the second run the state engine may already have marked a trip `TRACKED` or `GHOST`, and an update would reset it to `SCHEDULED`. A test sets a row to `TRACKED`, runs the insert again, and checks it's still `TRACKED`.
+
+**How is the planner structured, and why not one big SQL statement?**
+It chains four small pieces: find the active schedule, load the calendar and pick that day's services, list their trips with one query, and save them with one batch insert. Each piece has its own tests, and the calendar rules and daylight-saving maths stay in plain Java that a trip planner can reuse. One `INSERT … SELECT` could do it all inside PostgreSQL and be faster, but it would duplicate those rules in SQL; for a job that runs a couple of times a day, the clearer version wins.
+
+**Why does the planner run every 15 minutes instead of once at midnight?**
+Because one simple rule then covers every case: the app just started, a new day began, or the first schedule finished loading a minute ago. Each run plans yesterday and today; yesterday because its trips past 24:00:00 are still on the road after midnight. Repeats are harmless (`ON CONFLICT DO NOTHING`) and cheap: on the real schedule a weekday of 8,213 trips plans in 0.2–0.3 s once warm. A cron job at midnight would need extra code for restarts and for an empty database.
+
 ## Open Decisions
 
 - **Buses only, or buses and O-Train?** Rail lines are `route_type = 0` and buses `3`, so either choice is easy to filter. Undecided until the realtime feed shows whether O-Train vehicles appear in it.
@@ -593,7 +646,13 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [x] Split the `gtfs` package into `gtfs` (reading), `gtfs.model`, `gtfs.importer` and `gtfs.calendar`.
 - [x] `ServiceCalendar`: which services run on a date, with 5 unit tests on real feed data (37 tests pass).
 - [x] Turn GTFS seconds into real `America/Toronto` times, including both clock-change days (`ServiceDay`, 11 test runs; 48 tests pass).
-- [ ] Find each planned trip's first departure and last arrival in one query on `stop_times` (and time it).
+- [x] Find each planned trip's first departure and last arrival in one query on `stop_times`, and time it (4,515 trips for a Sunday in 0.18 s).
+- [x] Wrap the planned-trips query in Java (`PlannedTripRepository`), with 4 tests on the tiny feed (52 tests pass).
+- [x] Load the calendar back from the database into a `ServiceCalendar` (`ServiceCalendarRepository.load()`, 3 tests on the tiny feed: WK runs Tue Dec 1, nothing on the removed Fri Dec 25, HOL on its added Sat Dec 26; 55 tests pass).
+- [x] Write one `SCHEDULED` `trip_statuses` row per planned trip, safely repeatable (`TripStatusRepository.insertScheduled`: one `batchUpdate`, `ON CONFLICT (service_date, trip_id) DO NOTHING` so a second run adds no copies and never resets a status the app already changed; times sent as `OffsetDateTime` at UTC because the driver rejects text for `TIMESTAMPTZ`. 3 tests; 58 pass).
+- [x] The daily planner: one date → services → trips → `trip_statuses` (`DailyPlanner.planDay`, 4 tests; 62 pass).
+- [x] Run the planner by itself for yesterday and today (30 s after startup, then every 15 minutes); measured on the real schedule: 8,213 trips per weekday in 0.2–0.8 s, no copies after a restart. **Milestone 4 complete.**
+- [ ] Decide what happens to already-planned rows when a new schedule with different trip IDs is imported mid-day.
 - [ ] Read the GTFS-Realtime reference and test the live feed once API access is available.
 
 ## Reference

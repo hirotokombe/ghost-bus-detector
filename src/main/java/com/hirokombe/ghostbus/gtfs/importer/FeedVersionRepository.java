@@ -46,6 +46,9 @@ public class FeedVersionRepository {
             WHERE status = 'LOADING'
             """;
 
+    private static final String FIND_ACTIVE_ID =
+            "SELECT id FROM feed_versions WHERE status = 'ACTIVE'";
+
     private final JdbcTemplate jdbcTemplate;
 
     public FeedVersionRepository(JdbcTemplate jdbcTemplate) {
@@ -82,5 +85,9 @@ public class FeedVersionRepository {
 
     public int failInterruptedImports() {
         return jdbcTemplate.update(FAIL_INTERRUPTED);
+    }
+
+    public Optional<Long> findActiveId() {
+        return jdbcTemplate.queryForList(FIND_ACTIVE_ID, Long.class).stream().findFirst();
     }
 }

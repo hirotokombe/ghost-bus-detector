@@ -19,8 +19,9 @@ management:
         include: health,info
 
 ghostbus:
+  time-zone: America/Toronto
   gtfs:
     schedule-url: https://oct-gtfs-emasagcnfmcgeham.z01.azurefd.net/public-access/GTFSExport.zip
     update-enabled: true
     update-initial-delay: PT10S
-    update-interval: PT6H
+    update-interval: PT6Ho

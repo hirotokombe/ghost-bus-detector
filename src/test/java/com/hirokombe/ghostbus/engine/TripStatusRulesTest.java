@@ -26,6 +26,11 @@ class TripStatusRulesTest {
         return new TripFacts(current, START, END, 40, null, null, false);
     }
 
+    private static TripFacts seen(TripStatus current, String lastSeenAt, Integer lastSeenStop) {
+        return new TripFacts(current, START, END, 40, est(lastSeenAt), lastSeenStop, false);
+    }
+
+    // NEVER SEEN
     @Test
     void beforeTheStartIsScheduled() {
         assertEquals(TripStatus.SCHEDULED,
@@ -67,5 +72,49 @@ class TripStatusRulesTest {
     void appOffDuringTheWholeTripJumpsStraightToGhost() {
         assertEquals(TripStatus.GHOST,
                 RULES.decide(neverSeen(TripStatus.SCHEDULED), HEALTHY, est("2026-11-30T02:00")));
+    }
+
+    // SEEN
+    @Test
+    void ghostSeenLateBecomesTracked() {   // example 8
+        assertEquals(TripStatus.TRACKED,
+                RULES.decide(seen(TripStatus.GHOST, "2026-11-30T01:10", 2), HEALTHY, est("2026-11-30T01:10")));
+    }
+
+    @Test
+    void seenRecentlyIsTracked() {   // example 9
+        assertEquals(TripStatus.TRACKED,
+                RULES.decide(seen(TripStatus.TRACKED, "2026-11-30T00:40", 20), HEALTHY, est("2026-11-30T00:50")));
+    }
+
+    @Test
+    void quietFarFromTheEndIsVanished() {   // example 10
+        assertEquals(TripStatus.VANISHED,
+                RULES.decide(seen(TripStatus.TRACKED, "2026-11-30T00:40", 20), HEALTHY, est("2026-11-30T00:56")));
+    }
+
+    @Test
+    void quietAfterAnOutageStaysTracked() {   // example 11
+        FeedHealth healthySince1250 = new FeedHealth(est("2026-11-30T00:50"));
+        assertEquals(TripStatus.TRACKED,
+                RULES.decide(seen(TripStatus.TRACKED, "2026-11-30T00:40", 20), healthySince1250, est("2026-11-30T00:56")));
+    }
+
+    @Test
+    void vanishedSeenAgainIsTracked() {   // example 12
+        assertEquals(TripStatus.TRACKED,
+                RULES.decide(seen(TripStatus.VANISHED, "2026-11-30T01:00", 30), HEALTHY, est("2026-11-30T01:00")));
+    }
+
+    @Test
+    void quietNearTheEndIsCompleted() {   // example 13
+        assertEquals(TripStatus.COMPLETED,
+                RULES.decide(seen(TripStatus.TRACKED, "2026-11-30T01:02", 39), HEALTHY, est("2026-11-30T01:18")));
+    }
+
+    @Test
+    void quietWithUnknownStopIsCompleted() {   // example 14
+        assertEquals(TripStatus.COMPLETED,
+                RULES.decide(seen(TripStatus.TRACKED, "2026-11-30T01:02", null), HEALTHY, est("2026-11-30T01:18")));
     }
 }

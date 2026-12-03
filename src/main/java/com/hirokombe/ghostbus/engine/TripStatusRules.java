@@ -14,7 +14,7 @@ public class TripStatusRules {
         if (!trip.seen()) {
             return decideNeverSeen(trip, feed, now);
         }
-        throw new UnsupportedOperationException("seen trips not written yet");
+        return decideSeen(trip, feed, now);
     }
 
     private TripStatus decideNeverSeen(TripFacts trip, FeedHealth feed, Instant now) {
@@ -32,5 +32,22 @@ public class TripStatusRules {
             return TripStatus.GHOST;
         }
         return TripStatus.MISSING;
+    }
+
+    private TripStatus decideSeen(TripFacts trip, FeedHealth feed, Instant now) {
+        Instant goneAt = trip.lastSeenAt().plus(limits.quietTime());
+        if (now.isBefore(goneAt)) {
+            return TripStatus.TRACKED;
+        }
+        if (trip.lastSeenStopSequence() == null || trip.lastStopSequence() == null) {
+            return TripStatus.COMPLETED;
+        }
+        if (trip.lastSeenStopSequence() >= trip.lastStopSequence() - limits.nearEndStops()) {
+            return TripStatus.COMPLETED;
+        }
+        if (feed.isHealthySince(trip.lastSeenAt())) {
+            return TripStatus.VANISHED;
+        }
+        return TripStatus.TRACKED;
     }
 }

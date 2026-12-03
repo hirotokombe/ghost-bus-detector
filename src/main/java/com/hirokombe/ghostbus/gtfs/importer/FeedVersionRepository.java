@@ -4,6 +4,7 @@ import com.hirokombe.ghostbus.gtfs.model.GtfsFeedInfo;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.time.OffsetDateTime;
 import java.util.Optional;
 
 @Repository
@@ -49,6 +50,9 @@ public class FeedVersionRepository {
     private static final String FIND_ACTIVE_ID =
             "SELECT id FROM feed_versions WHERE status = 'ACTIVE'";
 
+    private static final String FIND_ACTIVE =
+            "SELECT id, import_finished_at FROM feed_versions WHERE status = 'ACTIVE'";
+
     private final JdbcTemplate jdbcTemplate;
 
     public FeedVersionRepository(JdbcTemplate jdbcTemplate) {
@@ -89,5 +93,13 @@ public class FeedVersionRepository {
 
     public Optional<Long> findActiveId() {
         return jdbcTemplate.queryForList(FIND_ACTIVE_ID, Long.class).stream().findFirst();
+    }
+
+    public Optional<ActiveFeedVersion> findActive() {
+        return jdbcTemplate.query(FIND_ACTIVE, (rs, rowNum) -> new ActiveFeedVersion(
+                        rs.getLong("id"),
+                        rs.getObject("import_finished_at", OffsetDateTime.class).toInstant()
+                ))
+                .stream().findFirst();
     }
 }

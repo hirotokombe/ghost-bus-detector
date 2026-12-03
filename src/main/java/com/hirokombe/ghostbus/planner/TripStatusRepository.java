@@ -4,6 +4,8 @@ import com.hirokombe.ghostbus.gtfs.calendar.ServiceDay;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,6 +21,22 @@ public class TripStatusRepository {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (service_date, trip_id) DO NOTHING
             """;
+
+    private static final String HAS_ROWS_FROM_OTHER_VERSIONS = """
+        SELECT EXISTS (
+            SELECT 1 FROM trip_statuses
+            WHERE service_date = ? AND feed_version_id <> ?
+        )
+        """;
+
+    // Rows from an older schedule that start at or after the switch-over and the feed never reported
+    private static final String REMOVE_UNSEEN_FROM_OTHER_VERSIONS = """
+        DELETE FROM trip_statuses
+        WHERE service_date = ?
+          AND feed_version_id <> ?
+          AND scheduled_start >= ?
+          AND status IN ('SCHEDULED', 'DUE', 'MISSING', 'GHOST')
+        """;
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -44,5 +62,16 @@ public class TripStatusRepository {
             });
         }
         jdbcTemplate.batchUpdate(INSERT_SCHEDULED, rows);
+    }
+
+    // True if this day has rows planned from a schedule other than the active one
+    public boolean hasRowsFromOtherVersions(LocalDate date, long activeVersionId) {
+        return jdbcTemplate.queryForObject(HAS_ROWS_FROM_OTHER_VERSIONS, Boolean.class, date, activeVersionId);
+    }
+
+    // Removes older-schedule rows that start at or after the switch-over and were never seen; returns how many
+    public int removeUnseenFromOtherVersions(LocalDate date, long activeVersionId, Instant switchOver) {
+        return jdbcTemplate.update(REMOVE_UNSEEN_FROM_OTHER_VERSIONS,
+                date, activeVersionId, switchOver.atOffset(ZoneOffset.UTC));
     }
 }

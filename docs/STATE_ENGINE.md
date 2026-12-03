@@ -162,6 +162,8 @@ Same service day throughout. Old schedule = version 5, new schedule = version 6,
 | R11 | all of the above, planner runs again at 2:25 p.m. | — | Nothing changes |
 | R12 | trip F as in R7, but version 6 has no trips this day | — | Nothing changes (old plan kept) |
 
+Built in `DailyPlanner.planDay` (one transaction), with `FeedVersionRepository.findActive()` (the switch-over moment) and `TripStatusRepository.hasRowsFromOtherVersions` / `removeUnseenFromOtherVersions`. Tests: R1–R6 in `TripStatusRepositoryTest`, R7–R12 in `DailyPlannerTest`, each marked `// example RN`.
+
 ## To confirm later
 
 - **`current_stop_sequence` in OC Transpo's vehicle positions** (Milestone 5). If it's usually missing, rule 3 always picks `COMPLETED` and `VANISHED` never fires; the optional PostGIS check (distance from the last position to the final stop) would then be needed.

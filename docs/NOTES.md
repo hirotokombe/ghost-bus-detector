@@ -464,7 +464,7 @@ GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction
 
 **Daily planner (confirmed, Dec 1): 62 tests pass in ~11 s.** The pieces, all tested on their own, are chained by `planner.DailyPlanner.planDay(LocalDate)` (`@Service`):
 
-1. `FeedVersionRepository.findActiveId()`: the `ACTIVE` schedule's ID. No active schedule → log a warning, plan nothing, return 0.
+1. `FeedVersionRepository.findActiveId()`: the `ACTIVE` schedule's ID. No active schedule → log a warning, plan nothing, return 0. (Replaced on Dec 3 by `findActive()`, which also returns the switch-over moment; see "Mid-day schedule change" below.)
 2. `ServiceCalendarRepository.load()` (package `gtfs.calendar`): reads `calendar` and `calendar_dates` back into a `ServiceCalendar`; `activeServiceIds(date)` gives the services running that day.
 3. `PlannedTripRepository.findByServiceIds(services)`: their trips with first departure, last arrival and last stop.
 4. `TripStatusRepository.insertScheduled(new ServiceDay(date, zone), activeId, trips)`: one `SCHEDULED` row per trip in one `batchUpdate`, with real start and end times. `ON CONFLICT (service_date, trip_id) DO NOTHING` makes it safe to run again: no copies, and a status the app has already changed (e.g. `TRACKED`) is never reset. Times are sent as `OffsetDateTime` at UTC; sending `Instant.toString()` (text) into a `TIMESTAMPTZ` column is rejected by the driver.
@@ -477,7 +477,7 @@ GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction
 - **Results on `S1000530`, run on Tue Dec 1:** Mon Nov 30 and Tue Dec 1 each got **8,213 trips** on 3 services, exactly as predicted from the calendar (one bus copy 7,436 + Lines 2/4 `TRILLTP` 368 + Line 1 replacement `CFDMTh-03` 409). First service-day start 08:02 UTC = 3:02 a.m. EST; last arrival 08:59 UTC the next day = 3:59 a.m. the following morning (trips past 24:00 stay on their own service day). `planDay` timings: first start 795 ms (Nov 30, cold) and 275 ms (Dec 1); after a restart, with the rows already there, 292 ms and 217 ms. The restart left both counts at 8,213: no copies.
 - The planner ran 30 s after startup, after the schedule job's check: both `@Scheduled` jobs share Spring's single default scheduler thread (`scheduling-1`), so a planning run waits for a running import to finish.
 - A typo found only by starting the real app: `update-interval: PT6Ho` → `'PT6Ho' is not a valid ISO-8601 duration`, and the app refused to start. The tests didn't catch it because they switch the schedule job off, so that setting is never read there.
-- **Not handled yet (to decide later):** when a new schedule with different trip IDs is imported during a day, the rows already planned for that day stay, and the next planner run adds the new IDs beside them. The same bus could then appear twice, and the old ID could later look like a ghost. Needs a rule (e.g. replace still-`SCHEDULED` rows from an older `feed_version_id`) before the state engine relies on it.
+- **Handled since Dec 3:** a new schedule with different trip IDs imported during a day. See "Mid-day schedule change" below.
 
 **Milestone 4 complete (Dec 1, 62 tests).** Its "done when" asked for unit tests on a normal weekday (`ServiceCalendarTest`, `DailyPlannerTest`), a holiday exception (Nov 29 removed services, Dec 25 in the tiny feed), a trip after midnight (`ServiceDayTest`, `PlannedTripRepositoryTest`) and a daylight-saving change date (`ServiceDayTest`, both directions): all covered.
 
@@ -491,7 +491,19 @@ GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction
 - The status is worked out fresh on every run, so a trip can go `SCHEDULED` → `GHOST` in one step if the app was off.
 - Tests: `TripStatusRulesTest` (18, one per worked example, each marked `// example N`), `FeedHealthTest` (4), `TripFactsTest` (1), `TripStatusLimitsTest` (1), `TripStatusConfigTest` (1, Spring: the values really come from `application.yaml`).
 - A nested `ghostbus:` inside `ghostbus:` in the YAML made the key `ghostbus.ghostbus.engine.grace-period`; the app refused to start with `NullPointerException: gracePeriod` from the record's null check, found as the last `Caused by` in `target\surefire-reports\…TripStatusConfigTest.txt`.
-- **Not built yet:** the job that runs `decide` every 30 s. It needs the realtime observations and `feed_polls` (Milestone 5) and the mid-day re-import rule.
+- **Not built yet:** the job that runs `decide` every 30 s. It needs the realtime observations and `feed_polls` (Milestone 5).
+
+**Mid-day schedule change (confirmed, Dec 3): 110 tests pass in ~12 s.** The rule, the reason for each part and 12 worked examples (R1–R12) are in `docs/STATE_ENGINE.md` → "Mid-day schedule change". Why it's needed: OC Transpo republishes often and trip IDs change (`10000010` is gone from `S1000530`), while the planner's `ON CONFLICT DO NOTHING` never removes a row, so old IDs the feed no longer uses would become fake `GHOST`s.
+
+- **Switch-over moment** = the active version's `feed_versions.import_finished_at`, already set by `markActive` with `clock_timestamp()`, so no migration was needed. Read with `FeedVersionRepository.findActive()` → `Optional<ActiveFeedVersion>` (record `ActiveFeedVersion(long id, Instant activatedAt)` in `gtfs.importer`); `findActiveId()` was deleted. The PostgreSQL driver can't hand back an `Instant`, so the mapper reads `rs.getObject("import_finished_at", OffsetDateTime.class).toInstant()`.
+- `TripStatusRepository.hasRowsFromOtherVersions(date, activeId)`: `SELECT EXISTS (… WHERE service_date = ? AND feed_version_id <> ?)`.
+- `TripStatusRepository.removeUnseenFromOtherVersions(date, activeId, switchOver)`: deletes that date's rows from another version that start at or after the switch-over and have no feed evidence (`SCHEDULED`, `DUE`, `MISSING`, `GHOST`); returns the count. The `Instant` is sent as `OffsetDateTime` at UTC, like `insertScheduled`.
+- `DailyPlanner.planDay` (now `@Transactional`): no rows from another version → plan every trip as before. Otherwise, if the new schedule has no trips that day → keep the old plan (return 0); else keep only new trips that don't start before the switch-over, remove the old guesses, insert. The remove and insert commit together. `@Transactional` works here because the job and the tests call `planDay` from another bean, through Spring's proxy.
+- Kept on purpose: old rows that started before the switch-over (judged while their IDs were live) and rows with feed evidence (`TRACKED`, `VANISHED`, `COMPLETED`, `CANCELLED`). A trip ID in both schedules that was never seen is replaced, so it gets the new times.
+- Safe to repeat: the next run finds nothing to remove, and its inserts hit existing rows.
+- Tests: `FeedVersionRepositoryTest` (3: none active → empty; one import → its id and `import_finished_at`; two imports → the newer), `TripStatusRepositoryTest` (+14 runs: examples R1–R6, two parameterized tests over 4 statuses each, plus "only this date" and the `EXISTS` check), `DailyPlannerTest` (+6: examples R7–R12; the switch-over time is set directly in `feed_versions`, so the tests don't depend on when they run).
+- Mistakes on the way: `rs.getObject("activatedAt", …)` used the record's field name instead of the column name → `PSQLException: The column name activatedAt was not found in this ResultSet` (Spring's outer message said "bad SQL grammar", but the SQL was fine); a first version of the two repository methods threw away the results of `queryForObject`/`update` and returned constants, and passed a plain `Instant`, which the driver can't send.
+- **To confirm with the API key:** does the live feed switch to the new trip IDs as soon as OC Transpo publishes? The rule assumes yes.
 
 ## Interview Q&A: the schedule loader
 
@@ -583,6 +595,12 @@ It chains four small pieces: find the active schedule, load the calendar and pic
 **Why does the planner run every 15 minutes instead of once at midnight?**
 Because one simple rule then covers every case: the app just started, a new day began, or the first schedule finished loading a minute ago. Each run plans yesterday and today; yesterday because its trips past 24:00:00 are still on the road after midnight. Repeats are harmless (`ON CONFLICT DO NOTHING`) and cheap: on the real schedule a weekday of 8,213 trips plans in 0.2–0.3 s once warm. A cron job at midnight would need extra code for restarts and for an empty database.
 
+**What happens to today's trips when a new schedule is published in the middle of the day?**
+Trip IDs change between versions (a trip I traced disappeared from the next schedule), and the planner never touches rows it already saved, so the old IDs would stay and later look like ghosts. The moment the new schedule became active is the switch-over: trips that started before it keep their old rows, because they were judged while those IDs were live; old rows starting after it are removed if the feed never reported them, and the new schedule's trips from that moment on are added. A sighting is never deleted. The remove and insert run in one transaction, and repeating the run every 15 minutes changes nothing.
+
+**Why not delete all of today's rows and plan the day again?**
+That would throw away statuses already worked out from the feed (tracked, completed, cancelled), and it would add new trips that started before the new schedule existed. The feed couldn't have shown those IDs yet, so they'd turn into fake ghosts.
+
 ## Interview Q&A: the trip status rules
 
 **Why is the status logic separate from the database code?**
@@ -641,6 +659,7 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [ ] Do vehicle positions include `current_stop_sequence`? (The `COMPLETED` vs `VANISHED` rule relies on it.)
 - [ ] Do O-Train vehicles appear in the vehicle-positions feed?
 - [ ] What does an actual vehicle-positions or trip-updates response look like when decoded?
+- [ ] After OC Transpo publishes a new schedule, does the feed switch to the new trip IDs right away? (The mid-day schedule change rule assumes yes.)
 
 **Blocked for now:** OC Transpo developer registration returns a server error. As of Dec 2, 2026: two emails to `octranspo-dev@ottawa.ca`, plus contacts through 311 and OC Transpo's online chat; no reply yet. Don't guess at the realtime feed's behavior before testing it.
 
@@ -687,7 +706,7 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [x] Run the planner by itself for yesterday and today (30 s after startup, then every 15 minutes); measured on the real schedule: 8,213 trips per weekday in 0.2–0.8 s, no copies after a restart. **Milestone 4 complete.**
 - [x] Design the trip status rules: diagram, rules in order and 18 worked examples (`docs/STATE_ENGINE.md`).
 - [x] Implement the rules as one pure method (`TripStatusRules.decide`), with one test per worked example; thresholds read from `application.yaml` (87 tests pass).
-- [ ] Decide what happens to already-planned rows when a new schedule with different trip IDs is imported mid-day.
+- [x] Decide and build what happens to already-planned rows when a new schedule with different trip IDs is imported mid-day: switch over at the moment the new schedule became active (12 worked examples; 110 tests pass).
 - [ ] Run the rules every 30 s on real observations (needs the realtime poller).
 - [ ] Read the GTFS-Realtime reference and test the live feed once API access is available.
 

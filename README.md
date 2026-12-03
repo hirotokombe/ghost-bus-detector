@@ -4,7 +4,7 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 
 > **Not affiliated with OC Transpo or the City of Ottawa.** This is an independent personal project that uses OC Transpo's public open data.
 
-**Status:** in development. The schedule loader (downloads and reloads OC Transpo's schedule by itself) and the daily planner are done and tested. Every 15 minutes the app works out yesterday's and today's planned trips (calendar plus exceptions, real clock times including daylight-saving days) and records each one as `SCHEDULED`: 8,213 trips on a weekday. The trip status rules (which decide `TRACKED`, `GHOST`, `CANCELLED` and the rest) are written and tested against 18 worked examples. Next come the realtime poller (waiting on OC Transpo API access), the job that applies the rules every 30 seconds, the REST API and the live map. See [Roadmap](#roadmap).
+**Status:** in development. The schedule loader (downloads and reloads OC Transpo's schedule by itself) and the daily planner are done and tested. Every 15 minutes the app works out yesterday's and today's planned trips (calendar plus exceptions, real clock times including daylight-saving days) and records each one as `SCHEDULED`: 8,213 trips on a weekday. When OC Transpo publishes a new schedule in the middle of a day, the trips that haven't run yet switch over to it, so changed trip IDs don't turn into fake ghosts. The trip status rules (which decide `TRACKED`, `GHOST`, `CANCELLED` and the rest) are written and tested against 18 worked examples. Next come the realtime poller (waiting on OC Transpo API access), the job that applies the rules every 30 seconds, the REST API and the live map. See [Roadmap](#roadmap).
 
 ---
 
@@ -109,10 +109,10 @@ To turn the automatic check off (for example while working offline), set `ghostb
 
 ### 4. Each day's trips are planned by themselves
 
-About 30 seconds after startup, and then every 15 minutes, the app records yesterday's and today's planned trips in `trip_statuses` as `SCHEDULED` (log lines like `Planned 8213 trips on 3 services for 2026-12-01 in 275 ms`). Running again adds nothing new for trips already recorded. Settings are under `ghostbus.planner` and `ghostbus.time-zone`. To see what was planned:
+About 30 seconds after startup, and then every 15 minutes, the app records yesterday's and today's planned trips in `trip_statuses` as `SCHEDULED` (log lines like `Planned 8213 trips on 3 services for 2026-12-01 in 275 ms`). Running again adds nothing new for trips already recorded. If a new schedule was imported during the day, the next run switches that day over to it from the moment it became active (log line `Schedule changed at ...: removed N unseen trips for <date>`); trips that already started, and trips the live feed has reported, keep their rows. Settings are under `ghostbus.planner` and `ghostbus.time-zone`. To see what was planned:
 
 ```bash
-docker compose exec db psql -U ghostbus -d ghostbus -c "SELECT service_date, COUNT(*) FROM trip_statuses GROUP BY service_date ORDER BY service_date;"
+docker compose exec db psql -U ghostbus -d ghostbus -c "SELECT service_date, feed_version_id, COUNT(*) FROM trip_statuses GROUP BY service_date, feed_version_id ORDER BY service_date, feed_version_id;"
 ```
 
 The thresholds the trip status rules use (grace period, how long a tracked bus can go quiet, how close to the last stop counts as finished) are under `ghostbus.engine`. They aren't applied to the database yet: that waits for the realtime poller.
@@ -135,7 +135,7 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 .\mvnw test          # Windows (PowerShell; .\mvnw.cmd test also works)
 ```
 
-87 tests: unit tests for the CSV reader, GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar), the conversion of schedule times to real moments (including both daylight-saving change days) and the trip status rules (one test per worked example in `docs/STATE_ENGINE.md`, including feed outages and cancellations), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`) and plan its trips into `trip_statuses` into a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download and the planner job off. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
+110 tests: unit tests for the CSV reader, GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar), the conversion of schedule times to real moments (including both daylight-saving change days) and the trip status rules (one test per worked example in `docs/STATE_ENGINE.md`, including feed outages and cancellations), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`), plan its trips into `trip_statuses` and switch a day over to a newer schedule, in a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download and the planner job off. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
 
 ### Useful commands
 
@@ -164,6 +164,8 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 | `The term 'mvnw' is not recognized` (PowerShell) | PowerShell doesn't run programs from the current folder by name | Type `.\mvnw` instead of `mvnw` |
 | Many tests error with `ApplicationContext failure threshold (1) exceeded` | Spring couldn't start the app for the tests (often a missing or mis-indented setting in `application.yaml`); this line only repeats the first failure | Find the one test that says `Failed to load ApplicationContext` and read its last `Caused by:`. PowerShell: `Select-String -Path target\surefire-reports\<TestClass>.txt -Pattern "Caused by"` |
 | `Could not bind properties to 'TripStatusLimits'` … `NullPointerException: gracePeriod` | A `ghostbus.engine` setting is missing, misspelled, or nested at the wrong level in `application.yaml` | `engine:` must sit directly under `ghostbus:` (same column as `gtfs:` and `planner:`), with `grace-period`, `quiet-time` and `near-end-stops` under it |
+| `The column name ... was not found in this ResultSet` | A row mapper asked for a name that isn't a column of the query (often the Java field name instead of the SQL column name) | Use the column name from the `SELECT`, e.g. `import_finished_at`, not `activatedAt` |
+| `Can't infer the SQL type to use for an instance of java.time.Instant` | An `Instant` was passed straight to `JdbcTemplate` | Pass `instant.atOffset(ZoneOffset.UTC)` instead |
 | `Package statement is not allowed in compact source files` | Some fields or methods ended up outside the `class { ... }` block (a missing class line or an extra `}`), so Java 25 reads the file as a "compact source file" | Wrap everything in the class; don't remove the `package` line |
 | `'PT6Ho' is not a valid ISO-8601 duration` (or similar) at startup | A typo in a duration setting in `application.yaml` | Durations look like `PT30S`, `PT15M`, `PT6H` |
 | A `feed_versions` row is stuck on `LOADING` | The app was stopped during an import | Nothing to do: the next check marks it `FAILED` ("Interrupted") |
@@ -186,7 +188,8 @@ src/main/java/com/hirokombe/ghostbus/
       DownloadedFeed.java         The downloaded zip and its hash; deletes the file when closed
       GtfsScheduleImporter.java   Replaces the whole schedule from a folder (or an open zip), in one transaction
       GtfsScheduleWriter.java     Writes parsed rows to PostgreSQL (batch inserts; COPY for stop_times)
-      FeedVersionRepository.java  Records every import attempt in feed_versions
+      FeedVersionRepository.java  Records every import attempt in feed_versions; finds the active one
+      ActiveFeedVersion.java      The active schedule's id and the moment it became active
     calendar/                   What runs on a date
       ServiceCalendar.java        Which service_ids run on a date (calendar + calendar_dates rules)
       ServiceDay.java             GTFS seconds -> real moments ("noon minus 12 hours", safe on clock-change days)
@@ -194,8 +197,8 @@ src/main/java/com/hirokombe/ghostbus/
   planner/                    Ghost-bus side: each day's planned trips
     PlannedTrip.java            One planned trip: route, headsign, first departure, last arrival, last stop
     PlannedTripRepository.java  Lists the trips of a set of services in one query
-    TripStatusRepository.java   Saves trips as SCHEDULED rows in trip_statuses (safe to run twice)
-    DailyPlanner.java           planDay(date): services -> trips -> SCHEDULED rows
+    TripStatusRepository.java   Saves trips as SCHEDULED rows (safe to run twice); removes unseen rows of an older schedule
+    DailyPlanner.java           planDay(date): services -> trips -> SCHEDULED rows; switches a day to a new schedule
     DailyPlannerJob.java        Plans yesterday and today 30 s after startup, then every 15 minutes
   engine/                     Ghost-bus side: the trip status rules (no database, no clock)
     TripStatus.java             The 8 statuses, spelled like the database CHECK
@@ -211,7 +214,7 @@ src/main/resources/
 docs/
   DATABASE.md                 Schema, design decisions and indexes, with diagrams
   NOTES.md                    Findings from the real OC Transpo data, and performance measurements
-  STATE_ENGINE.md             Trip status rules: diagram, rules in order, 18 worked examples
+  STATE_ENGINE.md             Trip status rules (diagram, rules in order, 18 worked examples) and the mid-day schedule change rule
   MILESTONES.md               Project plan
 compose.yaml                  PostgreSQL + PostGIS for local development
 ```
@@ -230,6 +233,7 @@ Details and trade-offs are in [`docs/DATABASE.md`](docs/DATABASE.md).
 - **Calendar exceptions are not optional.** OC Transpo's weekly calendar alone would plan trips that never run: in the current schedule, some services are removed on every date in their range, and Line 1's replacement services exist only as added dates. `ServiceCalendar` applies both files, is plain Java (no database) so it's quick to unit-test, and its tests use dates taken from the real calendar.
 - **Daylight saving time handled the way GTFS defines it.** Schedule times count from "noon minus 12 hours" on the service date, not from midnight. On the two clock-change days that start point is 1:00 a.m. or 11:00 p.m. the evening before; counting from midnight would put every trip after 2 a.m. an hour off. `ServiceDay` does the arithmetic on exact instants, and its tests cover both change days.
 - **No foreign keys from tracking history into the schedule.** Trip IDs (and even service IDs) can change with each schedule version, so trip statuses copy the few schedule facts they need instead of pointing at rows that will be replaced.
+- **A new schedule mid-day doesn't create fake ghosts.** OC Transpo republishes often and trip IDs change between versions. The moment the new schedule becomes active is the switch-over: trips that started before it keep their rows (they were judged while their IDs were live), old rows after it are replaced by the new schedule's trips unless the live feed already reported them, and new trips that "already happened" aren't added. The change runs in one transaction and is safe to repeat; 12 worked examples are in [`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md), each with a test.
 - **Trip status rules are one pure method.** `TripStatusRules.decide(trip, feed, now)` takes plain values (the current time included) and returns a status, with no database or clock, so each of the 18 worked examples in [`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md) is a one-line test.
 - **Only accuse with a healthy feed.** `GHOST` and `VANISHED` are the only statuses that blame the agency, and each requires the live feed to have been working for the whole time we were waiting (since the scheduled start, or since the last sighting). During an outage a trip stays `MISSING` or `TRACKED`. An announced cancellation is `CANCELLED`, never `GHOST`, and a late sighting turns a `GHOST` back into `TRACKED`.
 
@@ -269,6 +273,7 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] Static schedule loader: downloads OC Transpo's zip itself every 6 hours, reloads only when it changed, in one transaction, with every attempt recorded; automated tests
 - [x] Today's planned service: calendar rules tested on the real calendar, real clock times (overnight trips, daylight-saving days), a `SCHEDULED` row per trip for yesterday and today, refreshed every 15 minutes; 62 automated tests
 - [x] Trip status rules: state diagram and 18 worked examples ([`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md)), one pure method with a test per example (feed outages and cancellations included), thresholds in `application.yaml`; 87 automated tests
+- [x] Mid-day schedule change: a day switches to a newly imported schedule from the moment it became active, without fake ghosts from changed trip IDs; 12 worked examples, 110 automated tests
 - [ ] Realtime poller (waiting on OC Transpo API access)
 - [ ] Trip state engine job: apply the rules to every unfinished trip every 30 seconds (needs the poller)
 - [ ] REST API

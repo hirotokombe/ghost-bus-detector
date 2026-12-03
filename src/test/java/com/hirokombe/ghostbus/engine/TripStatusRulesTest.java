@@ -32,44 +32,44 @@ class TripStatusRulesTest {
 
     // NEVER SEEN
     @Test
-    void beforeTheStartIsScheduled() {
+    void beforeTheStartIsScheduled() {   // example 1
         assertEquals(TripStatus.SCHEDULED,
                 RULES.decide(neverSeen(TripStatus.SCHEDULED), HEALTHY, est("2026-11-29T23:55")));
     }
 
     @Test
-    void insideTheGracePeriodIsDue() {
+    void insideTheGracePeriodIsDue() {   // example 2
         assertEquals(TripStatus.DUE,
                 RULES.decide(neverSeen(TripStatus.SCHEDULED), HEALTHY, est("2026-11-30T00:05")));
     }
 
     @Test
-    void afterTheGracePeriodIsMissing() {
+    void afterTheGracePeriodIsMissing() {   // example 3
         assertEquals(TripStatus.MISSING,
                 RULES.decide(neverSeen(TripStatus.DUE), HEALTHY, est("2026-11-30T00:12")));
     }
 
     @Test
-    void notSeenAfterTheEndWithAHealthyFeedIsAGhost() {
+    void notSeenAfterTheEndWithAHealthyFeedIsAGhost() {   // example 4
         assertEquals(TripStatus.GHOST,
                 RULES.decide(neverSeen(TripStatus.MISSING), HEALTHY, est("2026-11-30T01:05")));
     }
 
     @Test
-    void feedBackOnlyAfterTheStartStaysMissing() {
+    void feedBackOnlyAfterTheStartStaysMissing() {   // example 5
         FeedHealth healthySince1230 = new FeedHealth(est("2026-11-30T00:30"));
         assertEquals(TripStatus.MISSING,
                 RULES.decide(neverSeen(TripStatus.MISSING), healthySince1230, est("2026-11-30T01:05")));
     }
 
     @Test
-    void unhealthyFeedNeverMakesAGhost() {
+    void unhealthyFeedNeverMakesAGhost() {   // example 6
         assertEquals(TripStatus.MISSING,
                 RULES.decide(neverSeen(TripStatus.MISSING), FeedHealth.unhealthy(), est("2026-11-30T01:05")));
     }
 
     @Test
-    void appOffDuringTheWholeTripJumpsStraightToGhost() {
+    void appOffDuringTheWholeTripJumpsStraightToGhost() {   // example 7
         assertEquals(TripStatus.GHOST,
                 RULES.decide(neverSeen(TripStatus.SCHEDULED), HEALTHY, est("2026-11-30T02:00")));
     }
@@ -116,5 +116,30 @@ class TripStatusRulesTest {
     void quietWithUnknownStopIsCompleted() {   // example 14
         assertEquals(TripStatus.COMPLETED,
                 RULES.decide(seen(TripStatus.TRACKED, "2026-11-30T01:02", null), HEALTHY, est("2026-11-30T01:18")));
+    }
+
+    // CANCELLED AND FINAL STATES
+    @Test
+    void trackedThenCancelledIsCancelled() {   // example 15
+        TripFacts trip = new TripFacts(TripStatus.TRACKED, START, END, 40, est("2026-11-30T00:40"), 20, true);
+        assertEquals(TripStatus.CANCELLED, RULES.decide(trip, HEALTHY, est("2026-11-30T00:45")));
+    }
+
+    @Test
+    void completedStaysCompletedEvenIfCancelled() {   // example 16
+        TripFacts trip = new TripFacts(TripStatus.COMPLETED, START, END, 40, est("2026-11-30T01:02"), 39, true);
+        assertEquals(TripStatus.COMPLETED, RULES.decide(trip, HEALTHY, est("2026-11-30T01:20")));
+    }
+
+    @Test
+    void cancelledStaysCancelledEvenIfSeen() {   // example 17
+        TripFacts trip = new TripFacts(TripStatus.CANCELLED, START, END, 40, est("2026-11-30T00:30"), 5, false);
+        assertEquals(TripStatus.CANCELLED, RULES.decide(trip, HEALTHY, est("2026-11-30T00:30")));
+    }
+
+    @Test
+    void cancelledBeforeItLeavesIsNotAGhost() {   // example 18
+        TripFacts trip = new TripFacts(TripStatus.SCHEDULED, START, END, 40, null, null, true);
+        assertEquals(TripStatus.CANCELLED, RULES.decide(trip, HEALTHY, est("2026-11-30T01:05")));
     }
 }

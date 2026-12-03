@@ -29,3 +29,7 @@ ghostbus:
     update-enabled: true
     update-initial-delay: PT10S
     update-interval: PT6H
+  engine:
+    grace-period: PT10M
+    quiet-time: PT15M
+    near-end-stops: 2

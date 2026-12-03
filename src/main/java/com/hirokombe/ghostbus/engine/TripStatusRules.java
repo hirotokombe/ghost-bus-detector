@@ -1,7 +1,10 @@
 package com.hirokombe.ghostbus.engine;
 
+import org.springframework.stereotype.Component;
+
 import java.time.Instant;
 
+@Component
 public class TripStatusRules {
 
     private final TripStatusLimits limits;
@@ -11,6 +14,12 @@ public class TripStatusRules {
     }
 
     public TripStatus decide(TripFacts trip, FeedHealth feed, Instant now) {
+        if (trip.currentStatus() == TripStatus.CANCELLED || trip.currentStatus() == TripStatus.COMPLETED) {
+            return trip.currentStatus();
+        }
+        if (trip.cancelled()) {
+            return TripStatus.CANCELLED;
+        }
         if (!trip.seen()) {
             return decideNeverSeen(trip, feed, now);
         }

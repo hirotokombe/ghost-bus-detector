@@ -448,8 +448,8 @@ SELECT t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_i
        MAX(st.arrival_time_seconds)   AS last_arrival,
        MAX(st.stop_sequence)          AS last_stop_sequence
 FROM trips t
-JOIN routes r      ON r.route_id = t.route_id
-JOIN stop_times st ON st.trip_id = t.trip_id
+       JOIN routes r      ON r.route_id = t.route_id
+       JOIN stop_times st ON st.trip_id = t.trip_id
 WHERE t.service_id IN (...)
 GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_id;
 ```
@@ -480,6 +480,18 @@ GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction
 - **Not handled yet (to decide later):** when a new schedule with different trip IDs is imported during a day, the rows already planned for that day stay, and the next planner run adds the new IDs beside them. The same bus could then appear twice, and the old ID could later look like a ghost. Needs a rule (e.g. replace still-`SCHEDULED` rows from an older `feed_version_id`) before the state engine relies on it.
 
 **Milestone 4 complete (Dec 1, 62 tests).** Its "done when" asked for unit tests on a normal weekday (`ServiceCalendarTest`, `DailyPlannerTest`), a holiday exception (Nov 29 removed services, Dec 25 in the tiny feed), a trip after midnight (`ServiceDayTest`, `PlannedTripRepositoryTest`) and a daylight-saving change date (`ServiceDayTest`, both directions): all covered.
+
+**Trip status rules (confirmed, Dec 2): 87 tests pass in ~10 s.** The rules, diagram and 18 worked examples are in `docs/STATE_ENGINE.md`. New package `engine` (ghost-bus side, outside `gtfs`):
+
+- `TripStatus` enum: the 8 statuses, spelled exactly like the `trip_statuses.status` `CHECK` in V2 (`CANCELLED` with two Ls; the feed's value is `CANCELED`).
+- `TripFacts` record: what the rules know about one trip (current status, scheduled start/end, last stop sequence, last sighting time and stop, cancelled flag). Its compact constructor rejects missing start/end/status and an end before the start. `seen()` = last sighting is not `null`.
+- `FeedHealth(Instant healthySince)`: `null` means the feed is broken now. `isHealthySince(moment)` = `healthySince != null && !healthySince.isAfter(moment)` ("working since this moment or earlier"); the exact tie counts as healthy.
+- `TripStatusLimits`: grace period 10 min, quiet time 15 min, near-end stops 2, read from `ghostbus.engine.*` in `application.yaml` (`@ConfigurationProperties`, `@ConfigurationPropertiesScan` on the application class). A missing duration fails at startup.
+- `TripStatusRules.decide(trip, feed, now)` (`@Component`, but no database and no clock: `now` is passed in): final states (`CANCELLED`, `COMPLETED`) never change → feed says `CANCELED` → `CANCELLED` → never seen: `SCHEDULED` / `DUE` / `MISSING`, and `GHOST` only if the feed was healthy since the scheduled start → seen: `TRACKED` until 15 min of silence, then `COMPLETED` if the last stop seen was within 2 of the end (or unknown), `VANISHED` only if the feed was healthy since the last sighting, otherwise still `TRACKED`.
+- The status is worked out fresh on every run, so a trip can go `SCHEDULED` → `GHOST` in one step if the app was off.
+- Tests: `TripStatusRulesTest` (18, one per worked example, each marked `// example N`), `FeedHealthTest` (4), `TripFactsTest` (1), `TripStatusLimitsTest` (1), `TripStatusConfigTest` (1, Spring: the values really come from `application.yaml`).
+- A nested `ghostbus:` inside `ghostbus:` in the YAML made the key `ghostbus.ghostbus.engine.grace-period`; the app refused to start with `NullPointerException: gracePeriod` from the record's null check, found as the last `Caused by` in `target\surefire-reports\…TripStatusConfigTest.txt`.
+- **Not built yet:** the job that runs `decide` every 30 s. It needs the realtime observations and `feed_polls` (Milestone 5) and the mid-day re-import rule.
 
 ## Interview Q&A: the schedule loader
 
@@ -571,6 +583,26 @@ It chains four small pieces: find the active schedule, load the calendar and pic
 **Why does the planner run every 15 minutes instead of once at midnight?**
 Because one simple rule then covers every case: the app just started, a new day began, or the first schedule finished loading a minute ago. Each run plans yesterday and today; yesterday because its trips past 24:00:00 are still on the road after midnight. Repeats are harmless (`ON CONFLICT DO NOTHING`) and cheap: on the real schedule a weekday of 8,213 trips plans in 0.2–0.3 s once warm. A cron job at midnight would need extra code for restarts and for an empty database.
 
+## Interview Q&A: the trip status rules
+
+**Why is the status logic separate from the database code?**
+The rules are one method, `decide(trip, feed, now)`, that takes plain values and returns a status: no database, no network, and no system clock (the current time is a parameter). That makes every rule a one-line unit test that runs in milliseconds: 18 tests, one per worked example in the design doc. The code that reads observations and saves statuses can change (or be replaced) without touching the rules, and a bug report like "why is trip X a ghost?" can be replayed by feeding the same values back in.
+
+**How do you avoid calling a trip a ghost when the live feed is down?**
+Only two statuses blame OC Transpo: `GHOST` (never seen) and `VANISHED` (disappeared mid-route). Each needs the feed to have been healthy for the whole time we were waiting: since the scheduled start for `GHOST`, since the last sighting for `VANISHED`. The feed health is a single value, "healthy since when", so the check is one comparison. If the feed broke at any point in that window, the trip stays `MISSING` or `TRACKED`, which honestly means "we can't tell". Tests cover a feed that came back after the start, a feed that's down now, and an outage after the last sighting.
+
+**Why are `CANCELLED` and `COMPLETED` final, but `GHOST` isn't?**
+`GHOST` and `VANISHED` are conclusions from *not* seeing a bus, and a real sighting is better evidence, so a ghost that turns up late becomes `TRACKED` again. `CANCELLED` is an announcement, and cancelled trips drop out of the feed afterwards, so the status must not be recomputed from missing data. `COMPLETED` is final because a finished bus may sit at its last stop still reporting the trip. The order of checks enforces this: final states first, then cancellation, then the time-based rules. A test checks that a completed trip later marked cancelled stays `COMPLETED`.
+
+**Why is a cancelled trip not a ghost?**
+A ghost bus is one riders were never told about. If the trip-updates feed marks a trip `CANCELED`, the agency announced it, so it's counted separately as `CANCELLED`. The most common case is a trip cancelled before it leaves: without that rule, it would become `GHOST` at its scheduled end. That's example 18 in the tests.
+
+**How do you tell a bus that finished its route from one that vanished?**
+After 15 minutes without a sighting, the bus has stopped reporting. If the last stop it reported was within 2 stops of the trip's final stop, it's `COMPLETED` (buses often stop reporting just before the terminal). If it was further back and the feed was healthy the whole time, it's `VANISHED`. If the stop number is unknown, it's `COMPLETED`: we saw it running and can't prove otherwise. Whether OC Transpo's feed reports the stop number at all is still to confirm; if not, a distance check with PostGIS would replace it.
+
+**Why are the thresholds in `application.yaml`?**
+The grace period (10 min), the quiet time (15 min) and the near-end allowance (2 stops) are first guesses that should be tuned on real data, so they can change without recompiling. They're bound to a Java record with `@ConfigurationProperties`, and the record rejects a missing duration, so a typo stops the app at startup instead of causing a `NullPointerException` while deciding a trip at 1 a.m. That check caught a real YAML nesting mistake during development.
+
 ## Open Decisions
 
 - **Buses only, or buses and O-Train?** Rail lines are `route_type = 0` and buses `3`, so either choice is easy to filter. Undecided until the realtime feed shows whether O-Train vehicles appear in it.
@@ -589,7 +621,7 @@ If **all buses disappear** from the feed, it may indicate a **feed outage**, not
 
 Example: The app receives a successful HTTP response every 30 seconds, but the feed timestamp stays at `10:00:30` until `10:05:00`. The **requests are succeeding**, but the **data is stale**.
 
-**Design idea:** Display a feed-health warning and **pause new `GHOST`/`VANISHED` decisions** when the feed is stale or unavailable; otherwise, missing realtime observations could create false positives. The exact timeout threshold will be decided and tested later.
+**Design idea:** Display a feed-health warning and **pause new `GHOST`/`VANISHED` decisions** when the feed is stale or unavailable; otherwise, missing realtime observations could create false positives. The exact timeout threshold will be decided and tested later. **Built into the rules (Dec 2):** `TripStatusRules` takes the feed's "healthy since" time and only allows `GHOST`/`VANISHED` when the feed was healthy for the whole waiting period (see "Trip status rules" above). Working out "healthy since" from `feed_polls` comes with Milestone 5.
 
 ### Interpreting Last-Seen GPS Positions
 
@@ -606,10 +638,11 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [ ] How is a cancelled trip represented in OC Transpo's trip-updates feed?
 - [ ] Do all vehicle-position records include a `trip_id`?
 - [ ] Does the feed always include `start_date` (needed to match overnight trips to the right service day)?
+- [ ] Do vehicle positions include `current_stop_sequence`? (The `COMPLETED` vs `VANISHED` rule relies on it.)
 - [ ] Do O-Train vehicles appear in the vehicle-positions feed?
 - [ ] What does an actual vehicle-positions or trip-updates response look like when decoded?
 
-**Blocked for now:** OC Transpo developer registration returns a server error. An email has been sent to `octranspo-dev@ottawa.ca`. Don't guess at the realtime feed's behavior before testing it.
+**Blocked for now:** OC Transpo developer registration returns a server error. As of Dec 2, 2026: two emails to `octranspo-dev@ottawa.ca`, plus contacts through 311 and OC Transpo's online chat; no reply yet. Don't guess at the realtime feed's behavior before testing it.
 
 ## Next Steps
 
@@ -652,7 +685,10 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [x] Write one `SCHEDULED` `trip_statuses` row per planned trip, safely repeatable (`TripStatusRepository.insertScheduled`: one `batchUpdate`, `ON CONFLICT (service_date, trip_id) DO NOTHING` so a second run adds no copies and never resets a status the app already changed; times sent as `OffsetDateTime` at UTC because the driver rejects text for `TIMESTAMPTZ`. 3 tests; 58 pass).
 - [x] The daily planner: one date → services → trips → `trip_statuses` (`DailyPlanner.planDay`, 4 tests; 62 pass).
 - [x] Run the planner by itself for yesterday and today (30 s after startup, then every 15 minutes); measured on the real schedule: 8,213 trips per weekday in 0.2–0.8 s, no copies after a restart. **Milestone 4 complete.**
+- [x] Design the trip status rules: diagram, rules in order and 18 worked examples (`docs/STATE_ENGINE.md`).
+- [x] Implement the rules as one pure method (`TripStatusRules.decide`), with one test per worked example; thresholds read from `application.yaml` (87 tests pass).
 - [ ] Decide what happens to already-planned rows when a new schedule with different trip IDs is imported mid-day.
+- [ ] Run the rules every 30 s on real observations (needs the realtime poller).
 - [ ] Read the GTFS-Realtime reference and test the live feed once API access is available.
 
 ## Reference

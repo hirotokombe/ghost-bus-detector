@@ -88,7 +88,7 @@ The rules are worked out from the facts on every run, so a trip doesn't have to 
 | What counts as "near the end"? | Last seen stop ≥ last stop sequence − 2, checked once the trip has been quiet for 15 min | Waiting for quiet avoids calling a bus finished while it's still driving; 2 stops allows for a bus that stops reporting just before the terminal. |
 | What pauses while the feed is stale? | Only `GHOST` and `VANISHED` | Clock-only moves (`SCHEDULED` → `DUE` → `MISSING`) continue; `MISSING` only means "not seen yet, may still come". The map should show the feed is down (see `/api/feed/health`). Sightings and cancellations can't arrive during an outage anyway. |
 
-## Worked examples (these become the unit tests)
+## Worked examples (the unit tests)
 
 Trip `34669010`: start 12:01 a.m., end 1:03 a.m., last stop sequence 40 (made up). Feed healthy since 11:00 p.m. unless stated.
 
@@ -111,6 +111,56 @@ Trip `34669010`: start 12:01 a.m., end 1:03 a.m., last stop sequence 40 (made up
 | 15 | `TRACKED` | 12:40 a.m., stop 20 | yes | 11:00 p.m. | 12:45 a.m. | `CANCELLED` |
 | 16 | `COMPLETED` | 1:02 a.m., stop 39 | yes | 11:00 p.m. | 1:20 a.m. | `COMPLETED` (final) |
 | 17 | `CANCELLED` | 12:30 a.m., stop 5 | no | 11:00 p.m. | 12:30 a.m. | `CANCELLED` (final) |
+| 18 | `SCHEDULED` | never | yes | 11:00 p.m. | 1:05 a.m. | `CANCELLED` (announced, so not a ghost) |
+
+Each example has a matching test in `TripStatusRulesTest`, marked with `// example N`.
+
+## Mid-day schedule change
+
+OC Transpo republishes the schedule often (4+ times in November 2026), and trip IDs change between versions: trip `10000010` (10:48 p.m.) was in `S1000528` and is gone from `S1000530`. The planner never changes a row it already saved (`ON CONFLICT DO NOTHING`), so without a rule, today's rows from the old schedule stay. Old IDs that the feed no longer uses would never be seen and would become fake `GHOST`s.
+
+### The rule: switch over at the moment the new schedule became active
+
+**Switch-over moment** = `feed_versions.import_finished_at` of the `ACTIVE` version (set when the import is marked `ACTIVE`).
+
+When the planner plans a service date:
+
+1. **The day has no rows from another feed version** → plan as usual: every trip of the day (a fresh start at 10 a.m. still gets this morning's trips).
+2. **The new schedule has no trips on that day** → change nothing (keep the old plan rather than empty the day).
+3. **Otherwise**, in one transaction:
+   - **Remove** the day's rows from other versions that start **at or after** the switch-over moment and have **no evidence from the feed**: status `SCHEDULED`, `DUE`, `MISSING` or `GHOST`.
+   - **Add** the new schedule's trips that start **at or after** the switch-over moment (`ON CONFLICT DO NOTHING` still applies).
+
+### Why each part
+
+| Part | Why |
+| --- | --- |
+| Cut at the switch-over moment | Before it, the old schedule was the published one, so the feed used the old IDs; after it, the new schedule is the best guess. |
+| Keep rows with feed evidence (`TRACKED`, `VANISHED`, `COMPLETED`, `CANCELLED`) | A sighting beats a guess. A row the feed reported shows that ID was really in use. |
+| Keep rows that started before the switch-over moment | They were judged while their IDs were live, so their status is real history. |
+| Don't add new trips that started before the switch-over moment | Their IDs didn't exist yet, so the feed couldn't have shown them: they would become fake `GHOST`s. |
+| Change nothing if the new schedule has no trips that day | A schedule that doesn't cover today (e.g. it starts tomorrow) shouldn't wipe today's plan. When in doubt, don't change. |
+| One transaction | The state engine never sees a day with trips half removed, and a failure leaves the old plan in place. |
+| Safe to repeat | The planner runs every 15 minutes. The second run finds nothing to remove, and the inserts hit existing rows. |
+
+### Worked examples (the tests)
+
+Same service day throughout. Old schedule = version 5, new schedule = version 6, switch-over moment 2:00 p.m., planner runs at 2:10 p.m. Trips other than `10000010` are made up.
+
+| # | Row before | In version 6? | → After |
+| --- | --- | --- | --- |
+| R1 | `10000010`, 10:48 p.m., `SCHEDULED`, v5 | no | Removed |
+| R2 | trip A, 8:00 a.m., `COMPLETED`, v5 | no | Kept, v5 (started before; has evidence) |
+| R3 | trip B, 1:30 p.m., `MISSING`, v5 | no | Kept, v5 (started before 2:00 p.m.) |
+| R4 | trip C, 2:05 p.m., `TRACKED`, v5 | no | Kept, v5 (seen) |
+| R5 | trip D, 2:05 p.m., `DUE`, v5 | no | Removed (after 2:00 p.m., no evidence) |
+| R6 | trip E, exactly 2:00 p.m., `SCHEDULED`, v5 | no | Removed (at the switch-over moment counts as after) |
+| R7 | trip F, 6:00 p.m., `SCHEDULED`, v5 | yes, now 6:02 p.m. | Replaced: v6, start 6:02 p.m. |
+| R8 | none | new trip G, 9:00 a.m. | Not added (started before 2:00 p.m.) |
+| R9 | none | new trip H, 10:50 p.m. | Added, `SCHEDULED`, v6 |
+| R10 | day never planned (e.g. tomorrow) | all trips | All added, v6 |
+| R11 | all of the above, planner runs again at 2:25 p.m. | — | Nothing changes |
+| R12 | trip F as in R7, but version 6 has no trips this day | — | Nothing changes (old plan kept) |
 
 ## To confirm later
 
@@ -118,4 +168,4 @@ Trip `34669010`: start 12:01 a.m., end 1:03 a.m., last stop sequence 40 (made up
 - **Where the last seen stop sequence is stored.** `trip_statuses` has `first_seen_at`, `last_seen_at` and `last_vehicle_id` but no stop sequence column. The runner can read it from `vehicle_observations` or a new column can be added; decide when building the runner.
 - **"Feed healthy since"** comes from `feed_polls`; Milestone 5 defines "healthy" (`feed_timestamp` still advancing).
 - **A cancelled trip that runs anyway** stays `CANCELLED` (known limitation).
-- **Mid-day schedule re-import:** decide before the runner writes to `trip_statuses`, or old trip IDs that never appear in the feed will become fake `GHOST`s.
+- **Does the live feed switch to new trip IDs as soon as OC Transpo publishes?** The mid-day rule assumes yes. If the feed keeps the old IDs until the next service day, trips after the switch-over moment would be judged under IDs the feed doesn't use yet. Check with the first re-import after the API key arrives.

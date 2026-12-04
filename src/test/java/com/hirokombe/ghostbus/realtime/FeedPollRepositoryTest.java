@@ -1,6 +1,7 @@
 package com.hirokombe.ghostbus.realtime;
 
 import com.hirokombe.ghostbus.TestcontainersConfiguration;
+import com.hirokombe.ghostbus.engine.FeedSighting;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,6 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.List;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Optional;
@@ -76,6 +78,29 @@ class FeedPollRepositoryTest {
     @Test
     void noPollsYetMeansNoFeedTimestamp() {
         assertEquals(Optional.empty(), repository.latestFeedTimestamp(VEHICLE_POSITIONS));
+    }
+
+    @Test
+    void sightingsGroupRepeatedFeedsAndKeepTheFirstDownload() {
+        repository.insert(FeedPoll.succeeded(VEHICLE_POSITIONS, at("19:58:41"), at("19:58:01"), 398));
+        repository.insert(FeedPoll.succeeded(VEHICLE_POSITIONS, at("19:59:11"), at("19:58:01"), 398));   // same feed again
+        repository.insert(FeedPoll.succeeded(VEHICLE_POSITIONS, at("19:59:42"), at("19:59:01"), 400));
+        repository.insert(FeedPoll.failed(VEHICLE_POSITIONS, at("20:00:12"), 500, "HTTP 500"));
+        repository.insert(FeedPoll.succeeded(TRIP_UPDATES, at("19:58:42"), at("19:57:55"), 840));      // other feed
+
+        assertEquals(List.of(
+                        new FeedSighting(at("19:58:01"), at("19:58:41")),
+                        new FeedSighting(at("19:59:01"), at("19:59:42"))),
+                repository.sightingsSince(VEHICLE_POSITIONS, at("19:00:00")));
+    }
+
+    @Test
+    void sightingsOnlyLookBackAsFarAsAsked() {
+        repository.insert(FeedPoll.succeeded(VEHICLE_POSITIONS, at("19:58:41"), at("19:58:01"), 398));
+        repository.insert(FeedPoll.succeeded(VEHICLE_POSITIONS, at("19:59:42"), at("19:59:01"), 400));
+
+        assertEquals(List.of(new FeedSighting(at("19:59:01"), at("19:59:42"))),
+                repository.sightingsSince(VEHICLE_POSITIONS, at("19:59:00")));
     }
 
     private static Instant at(String utcTime) {

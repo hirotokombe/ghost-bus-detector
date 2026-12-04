@@ -39,6 +39,7 @@ ghostbus:
     enabled: true
     initial-delay: PT20S
     interval: PT30S
+    max-feed-age: PT3M
     api-key: ${OCTRANSPO_API_KEY:}
     vehicle-positions-url: https://nextrip-public-api.azure-api.net/octranspo/gtfs-rt-vp/beta/v1/VehiclePositions
     trip-updates-url: https://nextrip-public-api.azure-api.net/octranspo/gtfs-rt-tp/beta/v1/TripUpdates

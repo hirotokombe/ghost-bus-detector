@@ -1,11 +1,13 @@
 package com.hirokombe.ghostbus.realtime;
 
+import com.hirokombe.ghostbus.engine.FeedSighting;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 
 // The poller's logbook: one feed_polls row per download attempt, including failed ones
@@ -24,6 +26,15 @@ public class FeedPollRepository {
             WHERE feed_type = ? AND success AND feed_timestamp IS NOT NULL
             ORDER BY polled_at DESC
             LIMIT 1
+            """;
+
+    // Each new feed timestamp of one feed type, with when it was first downloaded, oldest first
+    private static final String SIGHTINGS_SINCE = """
+            SELECT feed_timestamp, MIN(polled_at) AS first_seen_at
+            FROM feed_polls
+            WHERE feed_type = ? AND success AND feed_timestamp IS NOT NULL AND polled_at >= ?
+            GROUP BY feed_timestamp
+            ORDER BY first_seen_at
             """;
 
     private final JdbcTemplate jdbcTemplate;
@@ -48,6 +59,14 @@ public class FeedPollRepository {
                 .stream()
                 .findFirst()
                 .map(OffsetDateTime::toInstant);
+    }
+
+    public List<FeedSighting> sightingsSince(FeedType feedType, Instant since) {
+        return jdbcTemplate.query(SIGHTINGS_SINCE, (rs, rowNum) -> new FeedSighting(
+                        rs.getObject("feed_timestamp", OffsetDateTime.class).toInstant(),
+                        rs.getObject("first_seen_at", OffsetDateTime.class).toInstant()
+                ),
+                feedType.name(), utc(since));
     }
 
     private static OffsetDateTime utc(Instant instant) {

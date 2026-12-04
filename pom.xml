@@ -28,6 +28,8 @@
     </scm>
     <properties>
         <java.version>25</java.version>
+        <!-- protobuf runtime and protoc compiler; keep both on the same version -->
+        <protobuf.version>4.36.2</protobuf.version>
     </properties>
     <dependencies>
         <dependency>
@@ -119,10 +121,11 @@
             <artifactId>commons-csv</artifactId>
             <version>1.14.1</version>
         </dependency>
+        <!-- Runtime for the classes generated from src/main/protobuf/gtfs-realtime.proto -->
         <dependency>
-            <groupId>org.mobilitydata</groupId>
-            <artifactId>gtfs-realtime-bindings</artifactId>
-            <version>0.0.8</version>
+            <groupId>com.google.protobuf</groupId>
+            <artifactId>protobuf-java</artifactId>
+            <version>${protobuf.version}</version>
         </dependency>
     </dependencies>
 
@@ -131,6 +134,24 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!-- Generates Java classes from src/main/protobuf/*.proto on every build -->
+            <plugin>
+                <groupId>io.github.ascopes</groupId>
+                <artifactId>protobuf-maven-plugin</artifactId>
+                <version>5.1.13</version>
+                <configuration>
+                    <protoc kind="binary-maven">
+                        <version>${protobuf.version}</version>
+                    </protoc>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

@@ -448,8 +448,8 @@ SELECT t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_i
        MAX(st.arrival_time_seconds)   AS last_arrival,
        MAX(st.stop_sequence)          AS last_stop_sequence
 FROM trips t
-       JOIN routes r      ON r.route_id = t.route_id
-       JOIN stop_times st ON st.trip_id = t.trip_id
+JOIN routes r      ON r.route_id = t.route_id
+JOIN stop_times st ON st.trip_id = t.trip_id
 WHERE t.service_id IN (...)
 GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_id;
 ```
@@ -650,18 +650,58 @@ Hypothetical example for a trip scheduled to end at **11:35 PM**:
 
 These are **potential classifications**, not guarantees. A vehicle can disappear due to tracking/network problems, and we need feed health and sensible thresholds before assigning a status.
 
-## Realtime Questions — Pending API Access
+## Realtime Feeds: First Look (Dec 4, 2026)
 
-- [ ] Do GTFS-Realtime `trip_id` values match the IDs in `trips.txt` directly?
-- [ ] How is a cancelled trip represented in OC Transpo's trip-updates feed?
-- [ ] Do all vehicle-position records include a `trip_id`?
-- [ ] Does the feed always include `start_date` (needed to match overnight trips to the right service day)?
-- [ ] Do vehicle positions include `current_stop_sequence`? (The `COMPLETED` vs `VANISHED` rule relies on it.)
-- [ ] Do O-Train vehicles appear in the vehicle-positions feed?
-- [ ] What does an actual vehicle-positions or trip-updates response look like when decoded?
+**Access (Dec 3):** API key from OC Transpo's developer portal (product **GTFS-RT**), stored only in the Windows user environment variable `OCTRANSPO_API_KEY` (never in code or config). Sent in the header `Ocp-Apim-Subscription-Key` (Azure API Management's standard header).
+
+| Feed | URL |
+| --- | --- |
+| Vehicle positions | `https://nextrip-public-api.azure-api.net/octranspo/gtfs-rt-vp/beta/v1/VehiclePositions` |
+| Trip updates | `https://nextrip-public-api.azure-api.net/octranspo/gtfs-rt-tp/beta/v1/TripUpdates` |
+
+Both URLs say `beta`, and the portal warns of downtime during updates: outages are expected, which the "only accuse with a healthy feed" rule already handles.
+
+**One snapshot, downloaded with `curl.exe` on Fri Dec 4 around 12:36 p.m. EST** (both `200`; vehicle positions 27,037 bytes, trip updates 285,637 bytes; kept as `vp.pb` / `tu.pb` for tests). Decoded with a throwaway raw-protobuf script; all numbers below are from this one snapshot.
+
+- **Header:** `gtfs_realtime_version` `2.0`, `FULL_DATASET`, with a feed `timestamp` (vehicle positions 17:36:11 UTC, trip updates 17:36:51 UTC). Stale-feed detection on `feed_timestamp` will work.
+- **Vehicle positions: 328 vehicles.** Each has a trip (`trip_id`, `start_time`, `start_date`, `schedule_relationship`, `route_id`), a position (latitude, longitude, bearing, speed), a timestamp (17:33:01–17:35:55 UTC, so up to ~3 minutes old) and a vehicle `id` (e.g. `2548`). **Never present:** `current_stop_sequence`, `stop_id`, `current_status`, `direction_id`, vehicle `label`. No vehicle appears twice.
+- **Example:** bus `2548` on trip `4097060`, route 48, `start_time` 12:20:00, `start_date` 20261204, at 45.398, −75.619.
+- **Trip updates: 582 trips.** `SCHEDULED` 533, `CANCELED` 43, `NEW` 6. 491 name a vehicle; 539 have stop predictions (0–73 per trip, average 21.7), each with `stop_sequence`, `stop_id` and an arrival time (departure on only 287 of 12,602); 21 stops are `SKIPPED`. A trip with a vehicle always has predictions, and its first prediction's `stop_sequence` is the next stop (e.g. trip `6706060`, route 7, next stop sequence 33).
+- **Not every bus has predictions:** 76 of the 328 vehicles have no trip update; 252 trips are in both feeds. The poller needs both feeds.
+- **No O-Train:** all 74 routes in vehicle positions are bus routes (no `1-373`, `2-354`, `4-354`).
+- **Added trips have IDs that aren't schedule-like:** `NEW` trips use negative numbers (`-2090214176`, route 12) or `2000000073`-style IDs. They can't match `trips`, so storing feed rows without foreign keys (DATABASE.md 4.2) was the right call.
+
+**Trip IDs match the schedule (confirmed, Dec 4).** The app imported a new schedule, **`S1000531`** (`feed_versions` id 8, `import_finished_at` 2026-12-04 17:49:56 UTC = 12:49 p.m.), when it was started for this check. Five vehicle trips checked against it: all exist, under service `3`, with the same route and a first departure equal to the feed's `start_time` to the second (`4097060` route 48 = 44400 s = 12:20; `1392060` route 67 = 44820; `12053060` route 85 = 45060; `23742060` route 18 = 42540; `3544060` route 68 = 43860). The two `NEW` IDs aren't in the schedule. The snapshot (12:36) already used IDs that exist in `S1000531`; whether they were also in `S1000530` can't be checked any more, so "does the feed switch IDs right away?" stays open.
+
+**Cancellations (confirmed, Dec 4).** A cancelled trip is a trip update with `schedule_relationship = CANCELED`, no stop predictions and no vehicle. All 43 checked against `S1000531` and today's `trip_statuses`:
+
+| Route | Cancelled in feed | In schedule | Planned today | Route's trips planned today |
+| --- | --- | --- | --- | --- |
+| 10 | 2 | 2 | 2 | 121 |
+| 85 | 1 | 1 | 1 | 137 |
+| 88 | 1 | 1 | 1 | 167 |
+| 785 | 29 | 0 | 0 | 0 |
+| 898 | 10 | 0 | 0 | 0 |
+
+- On routes the app plans, every cancellation names a planned trip, so the "cancelled is not a ghost" rule (example 18) can work.
+- The 39 unmatched cancellations are on routes 785 and 898, which have **no trips planned today at all**, so they can't leave a planned trip uncancelled. Route 898's are `2000000…` IDs (likely added trips that were cancelled; to confirm). Whether 785 and 898 exist in `routes` wasn't checked.
+- Cancellations stay in the feed after their time: trips cancelled for 8:15 a.m. were still listed at 12:36 p.m. Today's span: 8:15 a.m. to 11:12 p.m.
+
+**Consequence for the state engine:** with no `current_stop_sequence`, a quiet bus's last stop is always unknown, so today's rules would always choose `COMPLETED` and `VANISHED` would never fire. Candidate replacement: the next stop's `stop_sequence` from the trip-updates feed for the same trip (or the PostGIS distance check). To decide when building the 30-second runner.
+
+## Realtime Questions
+
+- [x] Do GTFS-Realtime `trip_id` values match the IDs in `trips.txt` directly? **Yes** (5 of 5 checked, same route and start time; Dec 4).
+- [x] How is a cancelled trip represented in OC Transpo's trip-updates feed? `schedule_relationship = CANCELED`, no stop predictions, no vehicle; listed all day.
+- [x] Do all vehicle-position records include a `trip_id`? **Yes**, 328 of 328.
+- [x] Does the feed always include `start_date`? **Yes**, on every vehicle and trip update, with `start_time`.
+- [x] Do vehicle positions include `current_stop_sequence`? **No** (0 of 328). The `COMPLETED` vs `VANISHED` rule needs another source.
+- [x] Do O-Train vehicles appear in the vehicle-positions feed? **No** (bus routes only, in this snapshot).
+- [x] What does an actual vehicle-positions or trip-updates response look like when decoded? See "Realtime Feeds: First Look" above.
 - [ ] After OC Transpo publishes a new schedule, does the feed switch to the new trip IDs right away? (The mid-day schedule change rule assumes yes.)
+- [ ] Do the answers above hold at other times (rush hour, overnight, weekends)? One snapshot so far.
 
-**Blocked for now:** OC Transpo developer registration returns a server error. As of Dec 2, 2026: two emails to `octranspo-dev@ottawa.ca`, plus contacts through 311 and OC Transpo's online chat; no reply yet. Don't guess at the realtime feed's behavior before testing it.
+**API access since Dec 3, 2026.** Registration had failed with a server error for weeks (emails to `octranspo-dev@ottawa.ca`, 311 and OC Transpo's chat); the portal finally worked on Dec 3.
 
 ## Next Steps
 
@@ -707,8 +747,11 @@ These are **potential classifications**, not guarantees. A vehicle can disappear
 - [x] Design the trip status rules: diagram, rules in order and 18 worked examples (`docs/STATE_ENGINE.md`).
 - [x] Implement the rules as one pure method (`TripStatusRules.decide`), with one test per worked example; thresholds read from `application.yaml` (87 tests pass).
 - [x] Decide and build what happens to already-planned rows when a new schedule with different trip IDs is imported mid-day: switch over at the moment the new schedule became active (12 worked examples; 110 tests pass).
-- [ ] Run the rules every 30 s on real observations (needs the realtime poller).
-- [ ] Read the GTFS-Realtime reference and test the live feed once API access is available.
+- [x] Run the tests on GitHub Actions on every push (110 pass in ~32 s on a fresh Ubuntu runner, Testcontainers included).
+- [x] Get API access and look at both live feeds: trip IDs match the schedule, `start_date` always present, cancellations visible, no `current_stop_sequence` (Dec 4).
+- [ ] Decode the feeds in the app with `gtfs-realtime-bindings`, tested on the saved snapshot.
+- [ ] Poll both feeds every 30 s and save observations and `feed_polls`.
+- [ ] Run the rules every 30 s on real observations.
 
 ## Reference
 

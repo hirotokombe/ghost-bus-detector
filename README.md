@@ -4,7 +4,7 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 
 > **Not affiliated with OC Transpo or the City of Ottawa.** This is an independent personal project that uses OC Transpo's public open data.
 
-**Status:** in development. The schedule loader (downloads and reloads OC Transpo's schedule by itself) and the daily planner are done and tested. Every 15 minutes the app works out yesterday's and today's planned trips (calendar plus exceptions, real clock times including daylight-saving days) and records each one as `SCHEDULED`: 8,213 trips on a weekday. When OC Transpo publishes a new schedule in the middle of a day, the trips that haven't run yet switch over to it, so changed trip IDs don't turn into fake ghosts. The trip status rules (which decide `TRACKED`, `GHOST`, `CANCELLED` and the rest) are written and tested against 18 worked examples. Next come the realtime poller (waiting on OC Transpo API access), the job that applies the rules every 30 seconds, the REST API and the live map. See [Roadmap](#roadmap).
+**Status:** in development. The schedule loader (downloads and reloads OC Transpo's schedule by itself) and the daily planner are done and tested. Every 15 minutes the app works out yesterday's and today's planned trips (calendar plus exceptions, real clock times including daylight-saving days) and records each one as `SCHEDULED`: 8,213 trips on a weekday. When OC Transpo publishes a new schedule in the middle of a day, the trips that haven't run yet switch over to it, so changed trip IDs don't turn into fake ghosts. The trip status rules (which decide `TRACKED`, `GHOST`, `CANCELLED` and the rest) are written and tested against 18 worked examples. GitHub Actions runs every test on each push. API access to OC Transpo's live feeds arrived in December 2026: the first look confirmed that live trip IDs match the schedule and that cancellations are announced in the feed. In progress: the realtime poller. Then the job that applies the rules every 30 seconds, the REST API and the live map. See [Roadmap](#roadmap).
 
 ---
 
@@ -65,6 +65,7 @@ The schedule loader and the calendar logic are kept in their own package (`gtfs`
 
 ### Prerequisites
 
+- **An OC Transpo API key** for the live feeds (from the [developer portal](https://www.octranspo.com/en/plan-your-trip/travel-tools/developers), product GTFS-RT), stored in the environment variable `OCTRANSPO_API_KEY`. Never put it in a file in the repository. On Windows: `setx OCTRANSPO_API_KEY "your-key"` in a normal PowerShell window, then restart your IDE. Not needed for the tests.
 - **JDK 25**
 - **Docker Desktop**, running (on Windows, with WSL 2)
 - The **OC Transpo GTFS static zip**, from the [OC Transpo developers page](https://www.octranspo.com/en/plan-your-trip/travel-tools/developers) or the [Mobility Database (feed mdb-2154)](https://mobilitydatabase.org/feeds/gtfs/mdb-2154). The app downloads it by itself; a copy unzipped into `data/gtfs/GTFSExport/` (so that files like `data/gtfs/GTFSExport/stops.txt` exist) is only needed for the JPA benchmark.
@@ -135,7 +136,7 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 .\mvnw test          # Windows (PowerShell; .\mvnw.cmd test also works)
 ```
 
-110 tests: unit tests for the CSV reader, GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar), the conversion of schedule times to real moments (including both daylight-saving change days) and the trip status rules (one test per worked example in `docs/STATE_ENGINE.md`, including feed outages and cancellations), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`), plan its trips into `trip_statuses` and switch a day over to a newer schedule, in a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download and the planner job off. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
+110 tests: unit tests for the CSV reader, GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar), the conversion of schedule times to real moments (including both daylight-saving change days) and the trip status rules (one test per worked example in `docs/STATE_ENGINE.md`, including feed outages and cancellations), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`), plan its trips into `trip_statuses` and switch a day over to a newer schedule, in a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download and the planner job off. GitHub Actions (`.github/workflows/ci.yml`) runs the same tests on every push and pull request; no test calls OC Transpo or needs the API key. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
 
 ### Useful commands
 
@@ -274,11 +275,12 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] Today's planned service: calendar rules tested on the real calendar, real clock times (overnight trips, daylight-saving days), a `SCHEDULED` row per trip for yesterday and today, refreshed every 15 minutes; 62 automated tests
 - [x] Trip status rules: state diagram and 18 worked examples ([`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md)), one pure method with a test per example (feed outages and cancellations included), thresholds in `application.yaml`; 87 automated tests
 - [x] Mid-day schedule change: a day switches to a newly imported schedule from the moment it became active, without fake ghosts from changed trip IDs; 12 worked examples, 110 automated tests
-- [ ] Realtime poller (waiting on OC Transpo API access)
+- [x] CI: GitHub Actions runs all tests on every push (Testcontainers included; no API key needed)
+- [ ] Realtime poller (in progress: API access since Dec 3, 2026; live trip IDs confirmed to match the schedule)
 - [ ] Trip state engine job: apply the rules to every unfinished trip every 30 seconds (needs the poller)
 - [ ] REST API
 - [ ] Live map
-- [ ] CI with GitHub Actions, and deployment
+- [ ] Deployment
 
 ## Data and attribution
 

@@ -166,7 +166,8 @@ Built in `DailyPlanner.planDay` (one transaction), with `FeedVersionRepository.f
 
 ## To confirm later
 
-- **`current_stop_sequence` in OC Transpo's vehicle positions** (Milestone 5). If it's usually missing, rule 3 always picks `COMPLETED` and `VANISHED` never fires; the optional PostGIS check (distance from the last position to the final stop) would then be needed.
+- **`current_stop_sequence` is not sent** (checked Dec 4: 0 of 328 vehicles). As written, rule 3 therefore always picks `COMPLETED` and `VANISHED` never fires. Candidates: the next stop's `stop_sequence` from the trip-updates feed for the same trip (present for every trip update that names a vehicle), or the PostGIS check (distance from the last position to the final stop). Decide when building the runner.
+- **Cancellations match planned trips** (checked Dec 4): on routes the app plans, all 4 cancelled trips were planned that day. 39 others were on routes with no trips planned at all, so they can't affect statuses.
 - **Where the last seen stop sequence is stored.** `trip_statuses` has `first_seen_at`, `last_seen_at` and `last_vehicle_id` but no stop sequence column. The runner can read it from `vehicle_observations` or a new column can be added; decide when building the runner.
 - **"Feed healthy since"** comes from `feed_polls`; Milestone 5 defines "healthy" (`feed_timestamp` still advancing).
 - **A cancelled trip that runs anyway** stays `CANCELLED` (known limitation).

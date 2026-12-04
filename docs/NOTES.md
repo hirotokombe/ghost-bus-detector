@@ -448,8 +448,8 @@ SELECT t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_i
        MAX(st.arrival_time_seconds)   AS last_arrival,
        MAX(st.stop_sequence)          AS last_stop_sequence
 FROM trips t
-       JOIN routes r      ON r.route_id = t.route_id
-       JOIN stop_times st ON st.trip_id = t.trip_id
+JOIN routes r      ON r.route_id = t.route_id
+JOIN stop_times st ON st.trip_id = t.trip_id
 WHERE t.service_id IN (...)
 GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_id;
 ```
@@ -612,6 +612,12 @@ A test on the real snapshot showed the published Java bindings (from around 2022
 **Why does the decoder return your own records instead of the protobuf objects?**
 So only one class depends on protobuf. It converts to the types the database uses (a `LocalDate`, start time in seconds like the schedule, `Instant`s) and turns "not sent" into `null`, because protobuf otherwise returns `""` or `0` for missing fields. That paid off immediately: swapping the library for generated classes touched only the build file.
 
+**How does the app know the live feed is down, and why does it matter?**
+A trip is only called a ghost if the feed was working the whole time we waited for it, so the app needs "healthy since when?". From the poll log it takes each new feed and when it first arrived; a feed keeps things healthy until it's 3 minutes old, and a new one arriving in time continues the stretch. If nothing new arrives in time, or a feed is already old when it arrives, the stretch breaks, and the next one starts when the feed comes back. Both feeds must be healthy, because without the trip-updates feed cancellations are invisible. The 3 minutes come from measured gaps (29–87 s between rebuilds, up to ~51 s delay), and the logic is a pure function tested on those real timings.
+
+**How do you avoid storing the same data twice?**
+OC Transpo rebuilds the vehicle-positions feed about once a minute, but the poller asks every 30 seconds, so every second download is the same feed. Each poll is still recorded in `feed_polls`, but the vehicles are only saved when the feed's own timestamp is newer than the last saved one. In the first real run, 13 polls produced exactly 7 saved groups of vehicles. The rows and their poll record are written in one transaction, so the logbook never claims a poll succeeded when its rows weren't saved.
+
 **What happens if the feed sends something odd?**
 A malformed start date or time becomes `null` and the rest of the row is kept, so one odd value never loses a whole poll. That matches the database design: strict on the schedule, permissive on the live feed. Bytes that aren't a feed at all throw a clear exception, which the poller will catch and record as a failed poll.
 
@@ -724,6 +730,16 @@ First real run, Fri Dec 4 from 2:27 p.m. EST (five polls, 30 s apart):
 - Downloads took 143–660 ms each, decoding included.
 - The same start planned **0 trips on 0 services for Thu Dec 3** under the new `S1000531`, but 8,242 trips for Dec 4: `S1000531` apparently doesn't cover Dec 3 (its `feed_start_date` is to confirm). Harmless today (Dec 3's last trips ended early on Dec 4), but a new schedule imported between midnight and ~3 a.m. that starts "today" would drop yesterday's late trips from planning (to consider).
 
+**Saving every poll (confirmed, Dec 4): 144 tests pass.** `ObservationRepository` (`insertVehicles` / `insertTripUpdates`: one `batchUpdate`, every row of a poll gets the same `received_at`) and `FeedPollRepository` (`insert(FeedPoll)`, `latestFeedTimestamp(FeedType)` = newest successful poll with a feed timestamp, served by the V3 index `feed_polls (feed_type, polled_at)`). `FeedPoll` has two static factories, `succeeded(...)` and `failed(...)`; `FeedType` = `VEHICLE_POSITIONS`, `TRIP_UPDATES`. The work moved from the job into `RealtimePoller` (`pollVehiclePositions(Instant polledAt)` / `pollTripUpdates`): non-200 → failed poll row; 200 → decode → if the feed timestamp equals the newest saved one, record the poll but don't save the rows again; otherwise save the rows **and** the poll row in one `TransactionTemplate` transaction; any exception → failed poll row (`e.toString()`, which contains the URL, never the key), and if even that fails, only a log line. `RealtimePollJob` is now three lines and the only place that reads the clock (`Instant.now()`). Tests: `ObservationRepositoryTest` (6), `FeedPollRepositoryTest` (5), `RealtimePollerTest` (6, real database + decoder, Mockito mock for the client: saved + linked by time, same feed twice saved once, 401, timeout, garbage bytes, trip updates).
+
+First saving run, Fri Dec 4, 2:58–3:05 p.m. EST (13 polls of each feed, all `success`, 30 s apart):
+
+- **Vehicle positions:** feed timestamps 19:58:01, 19:59:01, 20:00:04, 20:01:31, 20:02:32, 20:03:32, 20:04:01 UTC: rebuilt every 29–87 s (usually ~60 s). The duplicate skip worked: `vehicle_observations` has exactly **7 groups for 13 polls** (398, 400, 404, 411, 417, 417, 417 vehicles; 2,864 rows), one per new feed timestamp. Age at download 13–82 s.
+- **Trip updates:** a new feed timestamp on every poll (every ~30 s), 840–859 trips, so all 13 were saved.
+- **Live trips matched to the plan:** over those ~6 minutes, **464 distinct trip IDs** seen in vehicle positions, **459 (98.9%) found in today's `trip_statuses`** with the same service date. The 5 others are to check (most likely `NEW` trips, which aren't in the schedule).
+
+**Feed health from real polls (confirmed in tests, Dec 4): 155 tests pass.** "Healthy" = the newest feed is at most `ghostbus.realtime.max-feed-age` (`PT3M`) old. Pure logic in `engine`: record `FeedSighting(feedTimestamp, firstSeenAt)` and `FeedHealth.fromSightings(sightings, now, maxAge)`, oldest first, three rules: a feed already older than `maxAge` when first downloaded breaks the stretch; a feed first seen after the previous one went stale (`feedTimestamp + maxAge`) starts a new stretch (`healthySince` = its first download); at the end, unhealthy if `now` is past the newest feed's stale time (exact tie still healthy). `FeedHealth.both(a, b)`: unhealthy if either is, otherwise the **later** "since" (losing trip updates alone means cancellations are invisible, so a cancelled trip could look like a ghost). `FeedPollRepository.sightingsSince(type, since)` (`GROUP BY feed_timestamp`, `MIN(polled_at)`, oldest first) and `FeedHealthService.current(now)` (looks back 12 h; a stretch that began earlier only makes "since" later, which is safe) feed it from `feed_polls`. `RealtimePollJob` logs `Feeds healthy since …` after each poll pair. Tests: `FeedHealthTest` (+6, built from the real 5d timings: steady run healthy since 19:58:41; frozen feed unhealthy at 20:07:02 but not 20:07:01; after an outage healthy only since 20:15:30; feed 8 min old on arrival; no feeds; `both`), `FeedPollRepositoryTest` (+2), `FeedHealthServiceTest` (3). Why 3 minutes: vehicle positions were rebuilt every 29–87 s and first downloaded up to ~51 s after being built, so a normal gap stays under ~2.5 min; to confirm with the one-hour run's worst gap.
+
 **Consequence for the state engine:** with no `current_stop_sequence`, a quiet bus's last stop is always unknown, so today's rules would always choose `COMPLETED` and `VANISHED` would never fire. Candidate replacement: the next stop's `stop_sequence` from the trip-updates feed for the same trip (or the PostGIS distance check). To decide when building the 30-second runner.
 
 ## Realtime Questions
@@ -785,10 +801,13 @@ First real run, Fri Dec 4 from 2:27 p.m. EST (five polls, 30 s apart):
 - [x] Implement the rules as one pure method (`TripStatusRules.decide`), with one test per worked example; thresholds read from `application.yaml` (87 tests pass).
 - [x] Decide and build what happens to already-planned rows when a new schedule with different trip IDs is imported mid-day: switch over at the moment the new schedule became active (12 worked examples; 110 tests pass).
 - [x] Run the tests on GitHub Actions on every push (110 pass in ~32 s on a fresh Ubuntu runner, Testcontainers included).
+- [x] Measure coverage with JaCoCo 0.8.15 (first version line with official Java 25 support: 0.8.14), locally and as a CI artifact; generated protobuf classes excluded. First report (Dec 4, 155 tests): **83% of instructions, 79% of branches**. By package (instructions / branches): `engine` 99% / 96%, `gtfs.model` 99% / 84%, `gtfs.calendar` 94% / 90%, `realtime` 92% / 76%, `planner` 91% / 100%, `gtfs` 83% / 87%, `gtfs.importer` 77% / 58%, root package 37% (the `main` method), `benchmark` 0% (manual profile-only tool). Never run by tests: the three `@Scheduled` job classes (switched off in tests on purpose), the `benchmark` classes, and in `gtfs.importer` the network side (`GtfsFeedDownloader` / `GtfsScheduleUpdater`), which could be tested with the same fake local `HttpServer` as `RealtimeFeedClientTest`.
 - [x] Get API access and look at both live feeds: trip IDs match the schedule, `start_date` always present, cancellations visible, no `current_stop_sequence` (Dec 4).
 - [x] Decode both feeds in the app into our own records, with classes generated from the official `gtfs-realtime.proto`, tested on the saved snapshot (123 tests pass).
 - [x] Poll both feeds every 30 s with the API key, logging each result (first run: 363–368 vehicles, 731–736 trips; vehicle positions rebuilt every ~60 s, trip updates every ~30 s).
-- [ ] Save observations and one `feed_polls` row per attempt.
+- [x] Save observations and one `feed_polls` row per attempt, skipping a feed already saved (144 tests pass; first run: 459 of 464 live trips matched today's plan).
+- [x] Work out "healthy since" for the state engine from `feed_polls`: newest feed at most 3 min old, both feeds required (155 tests pass).
+- [ ] Let the poller run for an hour without crashing (Milestone 5's "done when").
 - [ ] Run the rules every 30 s on real observations.
 
 ## Reference

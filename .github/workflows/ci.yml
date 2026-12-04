@@ -21,3 +21,17 @@ jobs:
 
       - name: Run the tests
         run: ./mvnw -B -ntp test
+
+      - name: Upload the coverage report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage-report
+          path: target/site/jacoco/
+
+      - name: Upload the test reports when tests fail
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-reports
+          path: target/surefire-reports/

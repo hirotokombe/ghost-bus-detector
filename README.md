@@ -1,5 +1,7 @@
 # Ottawa Ghost-Bus Detector
 
+[![CI](https://github.com/hirokombe/ghost-bus-detector/actions/workflows/ci.yml/badge.svg)](https://github.com/hirokombe/ghost-bus-detector/actions/workflows/ci.yml)
+
 A Java/Spring Boot service that compares OC Transpo's published schedule with its live GTFS-Realtime feed to find **ghost buses**: trips that are on the schedule (and often shown in trip-planner apps) but never actually run.
 
 > **Not affiliated with OC Transpo or the City of Ottawa.** This is an independent personal project that uses OC Transpo's public open data.
@@ -55,7 +57,7 @@ The schedule loader and the calendar logic are kept in their own package (`gtfs`
 | Schema migrations | Flyway |
 | Data access | `JdbcTemplate` with transactions, batch inserts and PostgreSQL `COPY` for bulk loading (compared against JPA `saveAll`) |
 | CSV parsing | Apache Commons CSV, streamed row by row |
-| Realtime feed | MobilityData `gtfs-realtime-bindings` (Protocol Buffers) |
+| Realtime feed | Protocol Buffers: Java classes generated from the official `gtfs-realtime.proto` on every build (`protobuf-maven-plugin`, `protoc` 4.36.2) |
 | Tests | JUnit 5, Testcontainers |
 | Build / run | Maven wrapper, Docker Compose |
 
@@ -136,7 +138,7 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 .\mvnw test          # Windows (PowerShell; .\mvnw.cmd test also works)
 ```
 
-110 tests: unit tests for the CSV reader, GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar), the conversion of schedule times to real moments (including both daylight-saving change days) and the trip status rules (one test per worked example in `docs/STATE_ENGINE.md`, including feed outages and cancellations), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`), plan its trips into `trip_statuses` and switch a day over to a newer schedule, in a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download and the planner job off. GitHub Actions (`.github/workflows/ci.yml`) runs the same tests on every push and pull request; no test calls OC Transpo or needs the API key. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
+155 tests: unit tests for the CSV reader, the feed-health rules, the live-feed decoder (on a real snapshot of both OC Transpo feeds in `src/test/resources/gtfsrt/`), GTFS times, the calendar rules (which services run on a date, checked against a slice of the real OC Transpo calendar), the conversion of schedule times to real moments (including both daylight-saving change days) and the trip status rules (one test per worked example in `docs/STATE_ENGINE.md`, including feed outages and cancellations), and integration tests that import a tiny fake feed (`src/test/resources/gtfs/tiny/`), plan its trips into `trip_statuses` and switch a day over to a newer schedule, in a throwaway PostgreSQL + PostGIS container started by Testcontainers, so Docker must be running. The tests switch the automatic schedule download and the planner job off. GitHub Actions (`.github/workflows/ci.yml`) runs the same tests on every push and pull request; no test calls OC Transpo or needs the API key. JaCoCo measures coverage on every run (report in `target/site/jacoco/index.html`, and as the `coverage-report` artifact of each CI run): 83% of instructions and 79% of branches overall (Dec 4, 2026), 96–100% of branches in the trip status rules and the planner. The classes generated from `gtfs-realtime.proto` are excluded. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
 
 ### Useful commands
 
@@ -204,11 +206,26 @@ src/main/java/com/hirokombe/ghostbus/
   engine/                     Ghost-bus side: the trip status rules (no database, no clock)
     TripStatus.java             The 8 statuses, spelled like the database CHECK
     TripFacts.java              What the rules know about one trip (schedule times, last sighting, cancelled)
-    FeedHealth.java             Since when the live feed has been working ("healthy since")
+    FeedHealth.java             Since when the live feed has been working ("healthy since"), worked out from feed sightings
+    FeedSighting.java           One new feed: when OC Transpo built it, when we first downloaded it
     TripStatusLimits.java       Grace period, quiet time, near-end stops (from ghostbus.engine in application.yaml)
     TripStatusRules.java        decide(trip, feed, now): the new status
+  realtime/                   Ghost-bus side: OC Transpo's live feeds
+    GtfsRealtimeDecoder.java    Feed bytes -> our own records (missing or odd values become null)
+    VehicleObservation.java     One bus from the vehicle-positions feed (like a vehicle_observations row)
+    TripUpdateObservation.java  One trip from the trip-updates feed, incl. cancellations
+    DecodedFeed.java            A decoded feed: the feed's own timestamp + its observations
+    RealtimeFeedClient.java     Downloads one feed with the API key; returns the HTTP status and bytes
+    RealtimePoller.java         One poll of one feed: download, decode, save (unless already saved), log in feed_polls
+    RealtimePollJob.java        Runs both polls every 30 s (ghostbus.realtime.*)
+    ObservationRepository.java  Saves vehicles and trip updates (one batch per poll)
+    FeedPollRepository.java     The feed_polls logbook; newest feed timestamp and new-feed sightings per feed
+    FeedHealthService.java      Since when both feeds have been healthy (newest feed at most 3 min old)
   benchmark/                  JPA loading benchmark, runs only with the jpa-benchmark profile
+src/main/protobuf/
+  gtfs-realtime.proto         Official GTFS-Realtime schema; Java classes are generated from it on every build
 src/test/resources/gtfs/tiny/  A nine-file fake GTFS feed for the importer tests
+src/test/resources/gtfsrt/     One real snapshot of both live feeds (Dec 4, 2026) for the decoder tests
 src/main/resources/
   db/migration/               Flyway migrations (V1 schedule, V2 tracking, V3 indexes)
   application.yaml
@@ -235,6 +252,7 @@ Details and trade-offs are in [`docs/DATABASE.md`](docs/DATABASE.md).
 - **Daylight saving time handled the way GTFS defines it.** Schedule times count from "noon minus 12 hours" on the service date, not from midnight. On the two clock-change days that start point is 1:00 a.m. or 11:00 p.m. the evening before; counting from midnight would put every trip after 2 a.m. an hour off. `ServiceDay` does the arithmetic on exact instants, and its tests cover both change days.
 - **No foreign keys from tracking history into the schedule.** Trip IDs (and even service IDs) can change with each schedule version, so trip statuses copy the few schedule facts they need instead of pointing at rows that will be replaced.
 - **A new schedule mid-day doesn't create fake ghosts.** OC Transpo republishes often and trip IDs change between versions. The moment the new schedule becomes active is the switch-over: trips that started before it keep their rows (they were judged while their IDs were live), old rows after it are replaced by the new schedule's trips unless the live feed already reported them, and new trips that "already happened" aren't added. The change runs in one transaction and is safe to repeat; 12 worked examples are in [`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md), each with a test.
+- **Live-feed classes generated from the official schema.** A test on a real feed snapshot showed the published Java bindings were too old to recognise added (`NEW`) trips, and the protobuf runtime flagged their generated code as vulnerable. The project now compiles Google's current `gtfs-realtime.proto` on every build, pinned to the runtime's version. Only the decoder touches protobuf; the rest of the app sees plain records.
 - **Trip status rules are one pure method.** `TripStatusRules.decide(trip, feed, now)` takes plain values (the current time included) and returns a status, with no database or clock, so each of the 18 worked examples in [`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md) is a one-line test.
 - **Only accuse with a healthy feed.** `GHOST` and `VANISHED` are the only statuses that blame the agency, and each requires the live feed to have been working for the whole time we were waiting (since the scheduled start, or since the last sighting). During an outage a trip stays `MISSING` or `TRACKED`. An announced cancellation is `CANCELLED`, never `GHOST`, and a late sighting turns a `GHOST` back into `TRACKED`.
 
@@ -275,8 +293,8 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] Today's planned service: calendar rules tested on the real calendar, real clock times (overnight trips, daylight-saving days), a `SCHEDULED` row per trip for yesterday and today, refreshed every 15 minutes; 62 automated tests
 - [x] Trip status rules: state diagram and 18 worked examples ([`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md)), one pure method with a test per example (feed outages and cancellations included), thresholds in `application.yaml`; 87 automated tests
 - [x] Mid-day schedule change: a day switches to a newly imported schedule from the moment it became active, without fake ghosts from changed trip IDs; 12 worked examples, 110 automated tests
-- [x] CI: GitHub Actions runs all tests on every push (Testcontainers included; no API key needed)
-- [ ] Realtime poller (in progress: API access since Dec 3, 2026; live trip IDs confirmed to match the schedule)
+- [x] CI: GitHub Actions runs all tests on every push (Testcontainers included; no API key needed), with a JaCoCo coverage report and a status badge
+- [ ] Realtime poller (in progress): both feeds polled every 30 seconds and saved, every attempt logged in `feed_polls`, unchanged feeds not stored twice; in the first run 459 of 464 live trips matched today's planned trips; feed health ("healthy since") worked out from the poll log. Still to do: a one-hour run
 - [ ] Trip state engine job: apply the rules to every unfinished trip every 30 seconds (needs the poller)
 - [ ] REST API
 - [ ] Live map

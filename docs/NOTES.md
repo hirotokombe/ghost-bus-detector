@@ -448,8 +448,8 @@ SELECT t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_i
        MAX(st.arrival_time_seconds)   AS last_arrival,
        MAX(st.stop_sequence)          AS last_stop_sequence
 FROM trips t
-JOIN routes r      ON r.route_id = t.route_id
-JOIN stop_times st ON st.trip_id = t.trip_id
+       JOIN routes r      ON r.route_id = t.route_id
+       JOIN stop_times st ON st.trip_id = t.trip_id
 WHERE t.service_id IN (...)
 GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_id;
 ```
@@ -740,6 +740,18 @@ First saving run, Fri Dec 4, 2:58–3:05 p.m. EST (13 polls of each feed, all `s
 
 **Feed health from real polls (confirmed in tests, Dec 4): 155 tests pass.** "Healthy" = the newest feed is at most `ghostbus.realtime.max-feed-age` (`PT3M`) old. Pure logic in `engine`: record `FeedSighting(feedTimestamp, firstSeenAt)` and `FeedHealth.fromSightings(sightings, now, maxAge)`, oldest first, three rules: a feed already older than `maxAge` when first downloaded breaks the stretch; a feed first seen after the previous one went stale (`feedTimestamp + maxAge`) starts a new stretch (`healthySince` = its first download); at the end, unhealthy if `now` is past the newest feed's stale time (exact tie still healthy). `FeedHealth.both(a, b)`: unhealthy if either is, otherwise the **later** "since" (losing trip updates alone means cancellations are invisible, so a cancelled trip could look like a ghost). `FeedPollRepository.sightingsSince(type, since)` (`GROUP BY feed_timestamp`, `MIN(polled_at)`, oldest first) and `FeedHealthService.current(now)` (looks back 12 h; a stretch that began earlier only makes "since" later, which is safe) feed it from `feed_polls`. `RealtimePollJob` logs `Feeds healthy since …` after each poll pair. Tests: `FeedHealthTest` (+6, built from the real 5d timings: steady run healthy since 19:58:41; frozen feed unhealthy at 20:07:02 but not 20:07:01; after an outage healthy only since 20:15:30; feed 8 min old on arrival; no feeds; `both`), `FeedPollRepositoryTest` (+2), `FeedHealthServiceTest` (3). Why 3 minutes: vehicle positions were rebuilt every 29–87 s and first downloaded up to ~51 s after being built, so a normal gap stays under ~2.5 min; to confirm with the one-hour run's worst gap.
 
+**Long run (confirmed, Dec 4, 2:58–4:40 p.m. EST, 1 h 42 min without a break): Milestone 5's "done when".**
+
+| Check | Result |
+| --- | --- |
+| Polls | 199 per feed, **199 succeeded** each (no timeout, no HTTP error) |
+| Distinct trips seen live | **1,309**, of which **1,296 (99.0%)** matched today's `trip_statuses` |
+| Vehicle rows | 45,604 (about 27,000 an hour on a weekday afternoon; vehicle positions saved about once a minute) |
+| Worst gap between new feeds (first download minus the previous feed's timestamp) | vehicle positions **136 s**, trip updates **93 s**: both under the 180 s `max-feed-age`, so the 3-minute limit never flagged a normal hour (44 s of margin) |
+
+- After a restart at 4:42 p.m. (last poll before 4:40:50, first after 4:42:43), the very first health line already said `Feeds healthy since 2026-12-04T19:58:41.583795Z`: the gap stayed under 3 minutes, so the stretch from 2:58:41 p.m. continued. That time is the trip-updates feed's first poll (0.3 s after vehicle positions), so `both()` picked the later one. It stayed the same on every following line.
+- Vehicles at 4:43 p.m.: 457–459 (rush hour), trip updates 800–809.
+
 **Consequence for the state engine:** with no `current_stop_sequence`, a quiet bus's last stop is always unknown, so today's rules would always choose `COMPLETED` and `VANISHED` would never fire. Candidate replacement: the next stop's `stop_sequence` from the trip-updates feed for the same trip (or the PostGIS distance check). To decide when building the 30-second runner.
 
 ## Realtime Questions
@@ -807,8 +819,8 @@ First saving run, Fri Dec 4, 2:58–3:05 p.m. EST (13 polls of each feed, all `s
 - [x] Poll both feeds every 30 s with the API key, logging each result (first run: 363–368 vehicles, 731–736 trips; vehicle positions rebuilt every ~60 s, trip updates every ~30 s).
 - [x] Save observations and one `feed_polls` row per attempt, skipping a feed already saved (144 tests pass; first run: 459 of 464 live trips matched today's plan).
 - [x] Work out "healthy since" for the state engine from `feed_polls`: newest feed at most 3 min old, both feeds required (155 tests pass).
-- [ ] Let the poller run for an hour without crashing (Milestone 5's "done when").
-- [ ] Run the rules every 30 s on real observations.
+- [x] Let the poller run for an hour without crashing: 1 h 42 min, 199/199 polls per feed, 1,309 distinct trips seen (99.0% matched to the plan), worst feed gap 136 s. **Milestone 5 complete.**
+- [ ] Run the trip status rules every 30 s on the saved observations (Milestone 6 runner).
 
 ## Reference
 

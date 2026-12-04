@@ -6,7 +6,7 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 
 > **Not affiliated with OC Transpo or the City of Ottawa.** This is an independent personal project that uses OC Transpo's public open data.
 
-**Status:** in development. The schedule loader (downloads and reloads OC Transpo's schedule by itself) and the daily planner are done and tested. Every 15 minutes the app works out yesterday's and today's planned trips (calendar plus exceptions, real clock times including daylight-saving days) and records each one as `SCHEDULED`: 8,213 trips on a weekday. When OC Transpo publishes a new schedule in the middle of a day, the trips that haven't run yet switch over to it, so changed trip IDs don't turn into fake ghosts. The trip status rules (which decide `TRACKED`, `GHOST`, `CANCELLED` and the rest) are written and tested against 18 worked examples. GitHub Actions runs every test on each push. API access to OC Transpo's live feeds arrived in December 2026: the first look confirmed that live trip IDs match the schedule and that cancellations are announced in the feed. In progress: the realtime poller. Then the job that applies the rules every 30 seconds, the REST API and the live map. See [Roadmap](#roadmap).
+**Status:** in development. The schedule loader (downloads and reloads OC Transpo's schedule by itself) and the daily planner are done and tested. Every 15 minutes the app works out yesterday's and today's planned trips (calendar plus exceptions, real clock times including daylight-saving days) and records each one as `SCHEDULED`: 8,213 trips on a weekday. When OC Transpo publishes a new schedule in the middle of a day, the trips that haven't run yet switch over to it, so changed trip IDs don't turn into fake ghosts. The trip status rules (which decide `TRACKED`, `GHOST`, `CANCELLED` and the rest) are written and tested against 18 worked examples. GitHub Actions runs every test on each push. API access to OC Transpo's live feeds arrived in December 2026: the first look confirmed that live trip IDs match the schedule and that cancellations are announced in the feed. The realtime poller saves both live feeds every 30 seconds; in a 1 h 42 min run, every one of 199 polls per feed succeeded and 99% of the 1,309 live trips matched the planned schedule. Next: the job that applies the rules every 30 seconds, then the REST API and the live map. See [Roadmap](#roadmap).
 
 ---
 
@@ -279,6 +279,7 @@ From [`docs/NOTES.md`](docs/NOTES.md). Local development machine; only numbers a
 | Download again, same SHA-256, import skipped | – | 5.4 s (one run) |
 | List one day's planned trips with start, end and last stop (a Sunday, from 4.4 million stop times) | 4,515 trips | 0.18 s (`EXPLAIN ANALYZE`, one run) |
 | Plan a whole weekday into `trip_statuses` (calendar, trip query, batch insert), inside the app | 8,213 trips | 0.2–0.3 s warm, 0.8 s on the first run after startup |
+| Poll both live feeds every 30 s for 1 h 42 min (download, decode, save) | 199 polls per feed | 199/199 succeeded each; 143–660 ms per feed; 45,604 vehicle rows |
 | Clear the old schedule first with `DELETE` (all tables full) | 3,856,963 | 247 s (243 s of it in one table) |
 | Clear it with one `TRUNCATE` instead | 3,856,963 | 0.02 s |
 
@@ -294,7 +295,7 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] Trip status rules: state diagram and 18 worked examples ([`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md)), one pure method with a test per example (feed outages and cancellations included), thresholds in `application.yaml`; 87 automated tests
 - [x] Mid-day schedule change: a day switches to a newly imported schedule from the moment it became active, without fake ghosts from changed trip IDs; 12 worked examples, 110 automated tests
 - [x] CI: GitHub Actions runs all tests on every push (Testcontainers included; no API key needed), with a JaCoCo coverage report and a status badge
-- [ ] Realtime poller (in progress): both feeds polled every 30 seconds and saved, every attempt logged in `feed_polls`, unchanged feeds not stored twice; in the first run 459 of 464 live trips matched today's planned trips; feed health ("healthy since") worked out from the poll log. Still to do: a one-hour run
+- [x] Realtime poller: both feeds polled every 30 seconds and saved, every attempt logged in `feed_polls`, unchanged feeds not stored twice, feed health ("healthy since") worked out from the poll log; ran 1 h 42 min with 199/199 successful polls per feed, 1,309 distinct live trips, 99.0% matched to the plan
 - [ ] Trip state engine job: apply the rules to every unfinished trip every 30 seconds (needs the poller)
 - [ ] REST API
 - [ ] Live map

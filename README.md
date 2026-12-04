@@ -1,6 +1,6 @@
 # Ottawa Ghost-Bus Detector
 
-[![CI](https://github.com/hirokombe/ghost-bus-detector/actions/workflows/ci.yml/badge.svg)](https://github.com/hirokombe/ghost-bus-detector/actions/workflows/ci.yml)
+[![CI](https://github.com/hirotokombe/ghost-bus-detector/actions/workflows/ci.yml/badge.svg)](https://github.com/hirotokombe/ghost-bus-detector/actions/workflows/ci.yml)
 
 A Java/Spring Boot service that compares OC Transpo's published schedule with its live GTFS-Realtime feed to find **ghost buses**: trips that are on the schedule (and often shown in trip-planner apps) but never actually run.
 

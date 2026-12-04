@@ -448,8 +448,8 @@ SELECT t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_i
        MAX(st.arrival_time_seconds)   AS last_arrival,
        MAX(st.stop_sequence)          AS last_stop_sequence
 FROM trips t
-JOIN routes r      ON r.route_id = t.route_id
-JOIN stop_times st ON st.trip_id = t.trip_id
+       JOIN routes r      ON r.route_id = t.route_id
+       JOIN stop_times st ON st.trip_id = t.trip_id
 WHERE t.service_id IN (...)
 GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_id;
 ```
@@ -601,6 +601,20 @@ Trip IDs change between versions (a trip I traced disappeared from the next sche
 **Why not delete all of today's rows and plan the day again?**
 That would throw away statuses already worked out from the feed (tracked, completed, cancelled), and it would add new trips that started before the new schedule existed. The feed couldn't have shown those IDs yet, so they'd turn into fake ghosts.
 
+## Interview Q&A: the realtime feeds
+
+**How did you learn what OC Transpo's live feed really contains?**
+Before writing the poller, I downloaded each feed once with `curl` and decoded the snapshot. That answered questions the spec can't: every vehicle has a trip ID and service date, live trip IDs match the schedule (checked against the database: same route and start time to the second), cancellations come as `CANCELED` trip updates, and `current_stop_sequence` is never sent, which means my `COMPLETED`/`VANISHED` rule needs another source. The snapshot is saved as test data, so the tests decode a real response without the API key.
+
+**Why generate the protobuf classes yourself instead of using the published library?**
+A test on the real snapshot showed the published Java bindings (from around 2022) didn't know the `NEW` value OC Transpo uses for added trips; those trips came out as unknown. The protobuf runtime also warned that the old generated code has a known denial-of-service bug. I put the official `gtfs-realtime.proto` in the project and let a Maven plugin run `protoc` on every build, pinned to the same version as the runtime. The class names didn't change, so nothing else in the code had to.
+
+**Why does the decoder return your own records instead of the protobuf objects?**
+So only one class depends on protobuf. It converts to the types the database uses (a `LocalDate`, start time in seconds like the schedule, `Instant`s) and turns "not sent" into `null`, because protobuf otherwise returns `""` or `0` for missing fields. That paid off immediately: swapping the library for generated classes touched only the build file.
+
+**What happens if the feed sends something odd?**
+A malformed start date or time becomes `null` and the rest of the row is kept, so one odd value never loses a whole poll. That matches the database design: strict on the schedule, permissive on the live feed. Bytes that aren't a feed at all throw a clear exception, which the poller will catch and record as a failed poll.
+
 ## Interview Q&A: the trip status rules
 
 **Why is the status logic separate from the database code?**
@@ -687,6 +701,29 @@ Both URLs say `beta`, and the portal warns of downtime during updates: outages a
 - The 39 unmatched cancellations are on routes 785 and 898, which have **no trips planned today at all**, so they can't leave a planned trip uncancelled. Route 898's are `2000000…` IDs (likely added trips that were cancelled; to confirm). Whether 785 and 898 exist in `routes` wasn't checked.
 - Cancellations stay in the feed after their time: trips cancelled for 8:15 a.m. were still listed at 12:36 p.m. Today's span: 8:15 a.m. to 11:12 p.m.
 
+**Decoding in the app (confirmed, Dec 4): 123 tests pass.** New package `realtime` (ghost-bus side). `GtfsRealtimeDecoder` (`@Component`, no database) turns raw feed bytes into our own records: `decodeVehiclePositions(bytes)` → `DecodedFeed<VehicleObservation>` and `decodeTripUpdates(bytes)` → `DecodedFeed<TripUpdateObservation>`; `DecodedFeed` carries the feed's own timestamp (for `feed_polls.feed_timestamp`). The records follow the V2 columns of `vehicle_observations` / `trip_update_observations` minus `received_at` (added by the poller). Conversions: `start_date` `"20261204"` → `LocalDate`, `start_time` `"12:20:00"` → 44400 s with the schedule loader's `GtfsTime.toSeconds`, epoch-second timestamps → `Instant`. Protobuf never returns `null` (a missing string reads `""`, a missing number `0`), so every field is checked with its `has…()` method and stored as `null` when absent. A malformed date or time becomes `null` instead of failing the whole poll; bytes that aren't a feed throw `IllegalArgumentException`.
+
+- **Library replaced by generated classes.** MobilityData's `gtfs-realtime-bindings` 0.0.8 (the version its docs show) read both files, but a test showed it doesn't know `NEW` (the 2 added trips came out `null`), and the protobuf runtime (4.36.2, set by Spring Boot) logged "Vulnerable protobuf generated type in use" for its pre-2022 generated code (advisory GHSA-h4h5-3hr4-j3g2 / CVE-2022-3171: denial of service from crafted input; availability only). Now the official `gtfs-realtime.proto` (from `google/transit`, `proto2`, `java_package com.google.transit.realtime`, includes `NEW = 8`) lives in `src/main/protobuf/`, and `io.github.ascopes:protobuf-maven-plugin` 5.1.13 runs `protoc` 4.36.2 on every build (same version as the runtime, property `protobuf.version`). The generated classes have the same package and names, so no import changed. They're written to `target/generated-sources/` and never committed; IntelliJ needed **Maven → Generate Sources and Update Folders** once before it found them. CI downloads its own `protoc` on Linux without changes (run #5 green).
+- Tests on the saved snapshot (`src/test/resources/gtfsrt/vehicle-positions.pb`, `trip-updates.pb`): `RealtimeFeedFilesTest` (2: the library classes read both files) and `GtfsRealtimeDecoderTest` (11): 328 vehicles + feed timestamp 17:36:11 UTC; first bus field by field (`2548`, trip `4097060`, 44400 s, 45.3985 / −75.6186, no stop sequence); all 328 have a trip and service date Dec 4; 2 `NEW`; malformed start time/date → `null` (feed built in code with the protobuf builders); garbage bytes rejected; 582 trip updates + timestamp 17:36:51 UTC; first trip `5588060` `CANCELED` with no bus; second `6706060` with bus `6540`; `{SCHEDULED=533, CANCELED=43, NEW=6}`; 491 name a bus.
+- Not stored yet: trip updates' stop predictions (no column in V2). If the next stop sequence replaces the missing `current_stop_sequence`, it needs a small migration.
+
+**Polling every 30 s (confirmed, Dec 4): 127 tests pass.** `RealtimeFeedClient.fetch(url)` (`HttpClient`, 10 s connect / 20 s request timeout, key header from `ghostbus.realtime.api-key` = `${OCTRANSPO_API_KEY:}`) returns `FeedResponse(status, body)`: error statuses are returned for recording, network failures throw `UncheckedIOException`, a blank key throws `IllegalStateException`; the key never appears in messages. Tested against a fake OC Transpo (`com.sun.net.httpserver.HttpServer` on localhost serving the saved snapshot; 4 tests). `RealtimePollJob` (`@ConditionalOnProperty ghostbus.realtime.enabled`, `@Scheduled` initial delay `PT20S`, fixed delay `PT30S`) fetches and decodes both feeds and logs one line each; a non-200 status or exception is logged as a warning and the next poll tries again. `spring.task.scheduling.pool.size: 3` so a ~1-minute schedule import no longer pauses polling (log shows `scheduling-1/2/3`). Off in every `@SpringBootTest` and the benchmark profile.
+
+First real run, Fri Dec 4 from 2:27 p.m. EST (five polls, 30 s apart):
+
+| Poll (EST) | Vehicles | VP built at (UTC) | VP age | Trips | TU built at (UTC) | TU age |
+| --- | --- | --- | --- | --- | --- | --- |
+| 14:27:48 | 364 | 19:26:58 | 50 s | 731 | 19:27:20 | 29 s |
+| 14:28:19 | 364 | 19:26:58 (same) | 81 s | 734 | 19:27:53 | 26 s |
+| 14:28:49 | 368 | 19:27:58 | 51 s | 736 | 19:28:20 | 29 s |
+| 14:29:20 | 368 | 19:27:58 (same) | 82 s | 736 | 19:28:54 | 26 s |
+| 14:29:50 | 363 | 19:28:59 | 51 s | 736 | 19:29:21 | 30 s |
+
+- **Vehicle positions are rebuilt about once a minute**, trip updates about every 30 s. At a 30 s poll, every second vehicle-positions download is the same feed again (same `feed_timestamp`, same 364/368 vehicles). Saving it twice would duplicate rows; to decide in 5d.
+- **Feed age at download:** vehicle positions 50–82 s, trip updates 26–30 s. Stale-feed detection (5e) must allow at least ~90 s of an unchanged vehicle-positions timestamp before calling the feed stale.
+- Downloads took 143–660 ms each, decoding included.
+- The same start planned **0 trips on 0 services for Thu Dec 3** under the new `S1000531`, but 8,242 trips for Dec 4: `S1000531` apparently doesn't cover Dec 3 (its `feed_start_date` is to confirm). Harmless today (Dec 3's last trips ended early on Dec 4), but a new schedule imported between midnight and ~3 a.m. that starts "today" would drop yesterday's late trips from planning (to consider).
+
 **Consequence for the state engine:** with no `current_stop_sequence`, a quiet bus's last stop is always unknown, so today's rules would always choose `COMPLETED` and `VANISHED` would never fire. Candidate replacement: the next stop's `stop_sequence` from the trip-updates feed for the same trip (or the PostGIS distance check). To decide when building the 30-second runner.
 
 ## Realtime Questions
@@ -749,8 +786,9 @@ Both URLs say `beta`, and the portal warns of downtime during updates: outages a
 - [x] Decide and build what happens to already-planned rows when a new schedule with different trip IDs is imported mid-day: switch over at the moment the new schedule became active (12 worked examples; 110 tests pass).
 - [x] Run the tests on GitHub Actions on every push (110 pass in ~32 s on a fresh Ubuntu runner, Testcontainers included).
 - [x] Get API access and look at both live feeds: trip IDs match the schedule, `start_date` always present, cancellations visible, no `current_stop_sequence` (Dec 4).
-- [ ] Decode the feeds in the app with `gtfs-realtime-bindings`, tested on the saved snapshot.
-- [ ] Poll both feeds every 30 s and save observations and `feed_polls`.
+- [x] Decode both feeds in the app into our own records, with classes generated from the official `gtfs-realtime.proto`, tested on the saved snapshot (123 tests pass).
+- [x] Poll both feeds every 30 s with the API key, logging each result (first run: 363–368 vehicles, 731–736 trips; vehicle positions rebuilt every ~60 s, trip updates every ~30 s).
+- [ ] Save observations and one `feed_polls` row per attempt.
 - [ ] Run the rules every 30 s on real observations.
 
 ## Reference

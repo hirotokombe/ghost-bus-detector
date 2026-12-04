@@ -6,6 +6,7 @@ import com.google.transit.realtime.GtfsRealtime.FeedMessage;
 import com.google.transit.realtime.GtfsRealtime.Position;
 import com.google.transit.realtime.GtfsRealtime.TripDescriptor;
 import com.google.transit.realtime.GtfsRealtime.VehiclePosition;
+import com.google.transit.realtime.GtfsRealtime.TripUpdate;
 import com.hirokombe.ghostbus.gtfs.GtfsTime;
 import org.springframework.stereotype.Component;
 
@@ -29,6 +30,29 @@ public class GtfsRealtimeDecoder {
             }
         }
         return new DecodedFeed<>(feedTimestamp(feed), vehicles);
+    }
+
+    public DecodedFeed<TripUpdateObservation> decodeTripUpdates(byte[] bytes) {
+        FeedMessage feed = parse(bytes);
+        List<TripUpdateObservation> updates = new ArrayList<>();
+        for (FeedEntity entity : feed.getEntityList()) {
+            if (entity.hasTripUpdate()) {
+                updates.add(toObservation(entity.getTripUpdate()));
+            }
+        }
+        return new DecodedFeed<>(feedTimestamp(feed), updates);
+    }
+
+    private static TripUpdateObservation toObservation(TripUpdate update) {
+        TripDescriptor trip = update.getTrip();
+        return new TripUpdateObservation(
+                orNull(update.hasTimestamp(), Instant.ofEpochSecond(update.getTimestamp())),
+                orNull(trip.hasTripId(), trip.getTripId()),
+                orNull(trip.hasRouteId(), trip.getRouteId()),
+                startDate(trip),
+                startTimeSeconds(trip),
+                orNull(trip.hasScheduleRelationship(), trip.getScheduleRelationship().name()),
+                orNull(update.getVehicle().hasId(), update.getVehicle().getId()));
     }
 
     private static VehicleObservation toObservation(VehiclePosition vehicle) {

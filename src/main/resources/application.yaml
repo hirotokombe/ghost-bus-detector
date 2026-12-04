@@ -1,16 +1,18 @@
 spring:
   application:
     name: ghost-bus-detector
-
   datasource:
     url: jdbc:postgresql://localhost:15432/ghostbus?reWriteBatchedInserts=true
     username: ghostbus
     password: ${DB_PASSWORD:localdevpassword}
-
   jpa:
     hibernate:
       ddl-auto: validate
     open-in-view: false
+  task:
+    scheduling:
+      pool:
+        size: 3
 
 management:
   endpoints:
@@ -33,3 +35,10 @@ ghostbus:
     grace-period: PT10M
     quiet-time: PT15M
     near-end-stops: 2
+  realtime:
+    enabled: true
+    initial-delay: PT20S
+    interval: PT30S
+    api-key: ${OCTRANSPO_API_KEY:}
+    vehicle-positions-url: https://nextrip-public-api.azure-api.net/octranspo/gtfs-rt-vp/beta/v1/VehiclePositions
+    trip-updates-url: https://nextrip-public-api.azure-api.net/octranspo/gtfs-rt-tp/beta/v1/TripUpdates

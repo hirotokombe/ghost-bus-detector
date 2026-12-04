@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -98,5 +100,56 @@ class GtfsRealtimeDecoderTest {
         try (InputStream in = GtfsRealtimeDecoderTest.class.getResourceAsStream("/gtfsrt/" + fileName)) {
             return in.readAllBytes();
         }
+    }
+
+    // TRIP UPDATES
+
+    @Test
+    void decodesEveryTripUpdateAndTheFeedTimestamp() throws IOException {
+        DecodedFeed<TripUpdateObservation> feed = decoder.decodeTripUpdates(read("trip-updates.pb"));
+
+        assertEquals(582, feed.observations().size());
+        assertEquals(Instant.parse("2026-12-04T17:36:51Z"), feed.feedTimestamp());
+    }
+
+    @Test
+    void cancelledTripMatchesTheSnapshot() throws IOException {
+        TripUpdateObservation trip = decoder.decodeTripUpdates(read("trip-updates.pb")).observations().get(0);
+
+        assertEquals("5588060", trip.tripId());
+        assertEquals("785", trip.routeId());
+        assertEquals(LocalDate.of(2026, 12, 4), trip.startDate());
+        assertEquals(29700, trip.startTimeSeconds());              // 08:15:00
+        assertEquals("CANCELED", trip.scheduleRelationship());
+        assertNull(trip.vehicleId());                              // no bus for a cancelled trip
+        assertEquals(Instant.parse("2026-12-04T17:36:51Z"), trip.updateTimestamp());
+    }
+
+    @Test
+    void runningTripNamesItsBus() throws IOException {
+        TripUpdateObservation trip = decoder.decodeTripUpdates(read("trip-updates.pb")).observations().get(1);
+
+        assertEquals("6706060", trip.tripId());
+        assertEquals("7", trip.routeId());
+        assertEquals(43560, trip.startTimeSeconds());              // 12:06:00
+        assertEquals("SCHEDULED", trip.scheduleRelationship());
+        assertEquals("6540", trip.vehicleId());
+        assertEquals(Instant.parse("2026-12-04T17:36:36Z"), trip.updateTimestamp());
+    }
+
+    @Test
+    void countsCancelledAndAddedTrips() throws IOException {
+        List<TripUpdateObservation> trips = decoder.decodeTripUpdates(read("trip-updates.pb")).observations();
+
+        Map<String, Long> byRelationship = trips.stream()
+                .collect(Collectors.groupingBy(TripUpdateObservation::scheduleRelationship, Collectors.counting()));
+        assertEquals(Map.of("SCHEDULED", 533L, "CANCELED", 43L, "NEW", 6L), byRelationship);
+    }
+
+    @Test
+    void mostTripsNameABus() throws IOException {
+        List<TripUpdateObservation> trips = decoder.decodeTripUpdates(read("trip-updates.pb")).observations();
+
+        assertEquals(491, trips.stream().filter(trip -> trip.vehicleId() != null).count());
     }
 }

@@ -24,8 +24,8 @@ public class ObservationRepository {
     private static final String INSERT_TRIP_UPDATE = """
             INSERT INTO trip_update_observations (received_at, update_timestamp, trip_id, route_id,
                                                   start_date, start_time_seconds, schedule_relationship,
-                                                  vehicle_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                                  vehicle_id, next_stop_sequence)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     private final JdbcTemplate jdbcTemplate;
@@ -68,7 +68,8 @@ public class ObservationRepository {
                     tripUpdate.startDate(),
                     tripUpdate.startTimeSeconds(),
                     tripUpdate.scheduleRelationship(),
-                    tripUpdate.vehicleId()
+                    tripUpdate.vehicleId(),
+                    tripUpdate.nextStopSequence()
             });
         }
         jdbcTemplate.batchUpdate(INSERT_TRIP_UPDATE, rows);

@@ -52,7 +52,18 @@ public class GtfsRealtimeDecoder {
                 startDate(trip),
                 startTimeSeconds(trip),
                 orNull(trip.hasScheduleRelationship(), trip.getScheduleRelationship().name()),
-                orNull(update.getVehicle().hasId(), update.getVehicle().getId()));
+                orNull(update.getVehicle().hasId(), update.getVehicle().getId()),
+                nextStopSequence(update));                                        // new
+    }
+
+    // stop_sequence of the first stop prediction = the stop the bus is at or heading to; null if none
+    private static Integer nextStopSequence(TripUpdate update) {
+        for (TripUpdate.StopTimeUpdate stop : update.getStopTimeUpdateList()) {
+            if (stop.hasStopSequence()) {
+                return stop.getStopSequence();
+            }
+        }
+        return null;
     }
 
     private static VehicleObservation toObservation(VehiclePosition vehicle) {

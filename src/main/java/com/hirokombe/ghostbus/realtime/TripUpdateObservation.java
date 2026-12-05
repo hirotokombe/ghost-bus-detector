@@ -11,5 +11,6 @@ public record TripUpdateObservation(
         LocalDate startDate,           // service day, from "20261204"
         Integer startTimeSeconds,      // from "08:15:00" -> 29700
         String scheduleRelationship,   // "SCHEDULED", "CANCELED", "NEW", ...
-        String vehicleId) {            // null when no bus is assigned (e.g. cancelled trips)
+        String vehicleId,              // null when no bus is assigned (e.g. cancelled trips)
+        Integer nextStopSequence) {    // first stop prediction, e.g. 33; null if none
 }

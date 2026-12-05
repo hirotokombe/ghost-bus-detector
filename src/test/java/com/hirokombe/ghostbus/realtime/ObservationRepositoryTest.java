@@ -98,6 +98,18 @@ class ObservationRepositoryTest {
                 "SELECT vehicle_id FROM trip_update_observations WHERE trip_id = '5588060'", String.class));
     }
 
+    @Test
+    void nextStopIsSaved() throws IOException {
+        repository.insertTripUpdates(RECEIVED_AT, tripUpdates());
+
+        assertEquals(33, jdbcTemplate.queryForObject(
+                "SELECT next_stop_sequence FROM trip_update_observations WHERE trip_id = '6706060'", Integer.class));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT next_stop_sequence FROM trip_update_observations WHERE trip_id = '5588060'", Integer.class));
+        assertEquals(539, jdbcTemplate.queryForObject(
+                "SELECT COUNT(next_stop_sequence) FROM trip_update_observations", Long.class));
+    }
+
     private List<VehicleObservation> vehicles() throws IOException {
         return decoder.decodeVehiclePositions(read("vehicle-positions.pb")).observations();
     }

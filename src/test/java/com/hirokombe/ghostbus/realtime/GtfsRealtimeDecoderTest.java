@@ -4,6 +4,7 @@ import com.google.transit.realtime.GtfsRealtime.FeedEntity;
 import com.google.transit.realtime.GtfsRealtime.FeedHeader;
 import com.google.transit.realtime.GtfsRealtime.FeedMessage;
 import com.google.transit.realtime.GtfsRealtime.TripDescriptor;
+import com.google.transit.realtime.GtfsRealtime.TripUpdate;
 import com.google.transit.realtime.GtfsRealtime.VehiclePosition;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -96,12 +98,6 @@ class GtfsRealtimeDecoderTest {
         assertThrows(IllegalArgumentException.class, () -> decoder.decodeVehiclePositions(notAFeed));
     }
 
-    private static byte[] read(String fileName) throws IOException {
-        try (InputStream in = GtfsRealtimeDecoderTest.class.getResourceAsStream("/gtfsrt/" + fileName)) {
-            return in.readAllBytes();
-        }
-    }
-
     // TRIP UPDATES
 
     @Test
@@ -122,6 +118,7 @@ class GtfsRealtimeDecoderTest {
         assertEquals(29700, trip.startTimeSeconds());              // 08:15:00
         assertEquals("CANCELED", trip.scheduleRelationship());
         assertNull(trip.vehicleId());                              // no bus for a cancelled trip
+        assertNull(trip.nextStopSequence());                       // no stop predictions
         assertEquals(Instant.parse("2026-12-04T17:36:51Z"), trip.updateTimestamp());
     }
 
@@ -134,6 +131,7 @@ class GtfsRealtimeDecoderTest {
         assertEquals(43560, trip.startTimeSeconds());              // 12:06:00
         assertEquals("SCHEDULED", trip.scheduleRelationship());
         assertEquals("6540", trip.vehicleId());
+        assertEquals(33, trip.nextStopSequence());                 // first prediction: 33, 34, 35, ...
         assertEquals(Instant.parse("2026-12-04T17:36:36Z"), trip.updateTimestamp());
     }
 
@@ -151,5 +149,57 @@ class GtfsRealtimeDecoderTest {
         List<TripUpdateObservation> trips = decoder.decodeTripUpdates(read("trip-updates.pb")).observations();
 
         assertEquals(491, trips.stream().filter(trip -> trip.vehicleId() != null).count());
+    }
+
+    // NEXT STOP
+
+    @Test
+    void everyTripWithPredictionsHasANextStop() throws IOException {
+        List<TripUpdateObservation> trips = decoder.decodeTripUpdates(read("trip-updates.pb")).observations();
+
+        assertEquals(539, trips.stream().filter(trip -> trip.nextStopSequence() != null).count());
+        assertTrue(trips.stream()
+                .filter(trip -> "CANCELED".equals(trip.scheduleRelationship()))
+                .allMatch(trip -> trip.nextStopSequence() == null));
+    }
+
+    @Test
+    void everyBusWithATripUpdateHasANextStop() throws IOException {
+        Set<String> busTrips = decoder.decodeVehiclePositions(read("vehicle-positions.pb")).observations().stream()
+                .map(VehicleObservation::tripId)
+                .collect(Collectors.toSet());
+
+        List<TripUpdateObservation> busTripUpdates = decoder.decodeTripUpdates(read("trip-updates.pb"))
+                .observations().stream()
+                .filter(trip -> busTrips.contains(trip.tripId()))
+                .toList();
+
+        assertEquals(252, busTripUpdates.size());   // the other 76 of the 328 buses have no trip update
+        assertTrue(busTripUpdates.stream().allMatch(trip -> trip.nextStopSequence() != null));
+    }
+
+    @Test
+    void predictionsWithoutAStopSequenceGiveNoNextStop() {
+        byte[] bytes = FeedMessage.newBuilder()
+                .setHeader(FeedHeader.newBuilder().setGtfsRealtimeVersion("2.0"))
+                .addEntity(FeedEntity.newBuilder()
+                        .setId("1")
+                        .setTripUpdate(TripUpdate.newBuilder()
+                                .setTrip(TripDescriptor.newBuilder().setTripId("T1"))
+                                .addStopTimeUpdate(TripUpdate.StopTimeUpdate.newBuilder()
+                                        .setStopId("10047"))))   // stop_id only, no stop_sequence
+                .build()
+                .toByteArray();
+
+        TripUpdateObservation trip = decoder.decodeTripUpdates(bytes).observations().get(0);
+
+        assertEquals("T1", trip.tripId());
+        assertNull(trip.nextStopSequence());
+    }
+
+    private static byte[] read(String fileName) throws IOException {
+        try (InputStream in = GtfsRealtimeDecoderTest.class.getResourceAsStream("/gtfsrt/" + fileName)) {
+            return in.readAllBytes();
+        }
     }
 }

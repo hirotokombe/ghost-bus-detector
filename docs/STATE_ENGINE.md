@@ -9,8 +9,9 @@ The state engine decides each planned trip's status (`trip_statuses.status`) fro
 | Current status | The trip's status after the previous run | `SCHEDULED` |
 | Scheduled start / end | Copied from `trip_statuses` | Mon Nov 30, 12:01 a.m. / 1:03 a.m. EST |
 | Last stop sequence | The trip's final stop, from the schedule | `40` (made up) |
-| Last seen at | Time of the latest vehicle observation for this trip; empty if never seen | `null` |
-| Last seen stop sequence | `current_stop_sequence` from that observation; may be empty | `null` |
+| First seen at | When a bus first reported this trip in the vehicle-positions feed; empty if never seen | `null` |
+| Last seen at | When a bus last reported this trip in the vehicle-positions feed (the bus's own timestamp, or the time we received it if the feed sent none); empty if never seen | `null` |
+| Last seen stop sequence | The highest **next stop** the trip-updates feed reported for this trip while a bus was assigned (`stop_sequence` of its first stop prediction); may be empty | `null` |
 | Cancelled | The latest trip update says `CANCELED` | `false` |
 | Feed healthy since | When the feed last became healthy; empty if it's unhealthy now | 11:00 p.m. |
 | Now | The time of this run (passed in, never read from the clock) | 12:12 a.m. |
@@ -32,7 +33,7 @@ These are first guesses; tune them once real feed data exists.
 3. **Seen at least once:**
    - seen within the quiet time → `TRACKED`
    - else near the end, or either stop sequence unknown → `COMPLETED`
-   - else, if the feed has been healthy since the last sighting → `VANISHED`
+   - else, if the feed has been healthy since the trip was **first** seen (we watched the whole trip without a break) → `VANISHED`
    - else → `TRACKED` (seen running; how it ended is unknown)
 4. **Never seen:**
    - before the scheduled start → `SCHEDULED`
@@ -57,7 +58,7 @@ stateDiagram-v2
     VANISHED --> TRACKED : seen again
 
     TRACKED --> COMPLETED : quiet 15 min, near the end
-    TRACKED --> VANISHED : quiet 15 min, far from the end, feed healthy since last seen
+    TRACKED --> VANISHED : quiet 15 min, far from the end, feed healthy since first seen
 
     SCHEDULED --> CANCELLED : CANCELED in feed
     DUE --> CANCELLED : CANCELED in feed
@@ -75,7 +76,7 @@ The rules are worked out from the facts on every run, so a trip doesn't have to 
 ## Three principles behind the rules
 
 - **A sighting beats a guess.** `DUE`, `MISSING`, `GHOST` and `VANISHED` are conclusions drawn from *not* seeing a bus. A real sighting overrides them and the trip becomes `TRACKED`.
-- **Only accuse with a healthy feed.** `GHOST` and `VANISHED` blame OC Transpo, so they need the feed to have been healthy for the whole time we were waiting: since the scheduled start (`GHOST`) or since the last sighting (`VANISHED`).
+- **Only accuse with a healthy feed.** `GHOST` and `VANISHED` blame OC Transpo, so they need the feed to have been healthy for the whole time we were waiting: since the scheduled start (`GHOST`) or since the trip was first seen (`VANISHED`).
 - **When in doubt, don't accuse.** If we can't tell, the trip keeps an honest, non-blaming status (`MISSING`, `TRACKED` or `COMPLETED`).
 
 ## Design decisions
@@ -87,12 +88,15 @@ The rules are worked out from the facts on every run, so a trip doesn't have to 
 | `TRACKED`, then `CANCELED` in the feed? | `CANCELLED` | It was announced (e.g. a breakdown mid-route), and `VANISHED` means an *unannounced* disappearance. `first_seen_at` still shows it ran partly. `COMPLETED` stays `COMPLETED` (rule 1 comes first). |
 | What counts as "near the end"? | Last seen stop ≥ last stop sequence − 2, checked once the trip has been quiet for 15 min | Waiting for quiet avoids calling a bus finished while it's still driving; 2 stops allows for a bus that stops reporting just before the terminal. |
 | What pauses while the feed is stale? | Only `GHOST` and `VANISHED` | Clock-only moves (`SCHEDULED` → `DUE` → `MISSING`) continue; `MISSING` only means "not seen yet, may still come". The map should show the feed is down (see `/api/feed/health`). Sightings and cancellations can't arrive during an outage anyway. |
+| Where does "last seen stop" come from? (decided Dec 4) | The trip-updates feed: the `stop_sequence` of a trip's first stop prediction ("next stop"), only from updates that name a bus; the highest value seen is kept | OC Transpo's vehicle positions never send `current_stop_sequence`, so without another source `VANISHED` could never fire. The next stop is already in every trip update with a bus. A bus doesn't drive backwards, so a lower value later (a lagging feed) is ignored. Rejected: PostGIS distance to the final stop (more work; loop routes look finished at their start; kept as an optional later check) and time only (late buses would be accused). |
+| Which trips are judged? (decided Dec 4) | Buses only: the planner plans only `route_type = 3` | The live feeds have no O-Train: 0 train trips in either feed on Dec 4. A train trip could only end as `MISSING` or `GHOST`; the first night produced 4 false `GHOST`s on Line 4. |
+| `VANISHED`: healthy since the first or the last sighting? (changed Dec 4) | Since the **first** sighting | The stop number can come from before an outage. On Dec 4 the app was off from 10:25 to 10:55 p.m.; 20 trips kept stop numbers from 10:25 (e.g. route 36 "stop 1 of 34") and were seen again just after the restart, so the old rule (healthy since the last sighting) called them `VANISHED`. 18 of the 20 buses were on their next trip on the same route 1–2 min later: they had finished. Example 19. |
 
 ## Worked examples (the unit tests)
 
 Trip `34669010`: start 12:01 a.m., end 1:03 a.m., last stop sequence 40 (made up). Feed healthy since 11:00 p.m. unless stated.
 
-| # | Current | Seen | Cancelled | Feed healthy since | Now | → New status |
+| # | Current | Seen (first – last) | Cancelled | Feed healthy since | Now | → New status |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | `SCHEDULED` | never | no | 11:00 p.m. | 11:55 p.m. | `SCHEDULED` |
 | 2 | `SCHEDULED` | never | no | 11:00 p.m. | 12:05 a.m. | `DUE` |
@@ -102,18 +106,19 @@ Trip `34669010`: start 12:01 a.m., end 1:03 a.m., last stop sequence 40 (made up
 | 6 | `MISSING` | never | no | unhealthy now | 1:05 a.m. | `MISSING` |
 | 7 | `SCHEDULED` | never | no | 11:00 p.m. | 2:00 a.m. (app was off) | `GHOST` |
 | 8 | `GHOST` | 1:10 a.m., stop 2 | no | 11:00 p.m. | 1:10 a.m. | `TRACKED` (very late) |
-| 9 | `TRACKED` | 12:40 a.m., stop 20 | no | 11:00 p.m. | 12:50 a.m. | `TRACKED` (quiet only 10 min) |
-| 10 | `TRACKED` | 12:40 a.m., stop 20 | no | 11:00 p.m. | 12:56 a.m. | `VANISHED` |
-| 11 | `TRACKED` | 12:40 a.m., stop 20 | no | 12:50 a.m. (outage after sighting) | 12:56 a.m. | `TRACKED` (can't tell) |
-| 12 | `VANISHED` | 1:00 a.m., stop 30 | no | 11:00 p.m. | 1:00 a.m. | `TRACKED` (seen again) |
-| 13 | `TRACKED` | 1:02 a.m., stop 39 | no | 11:00 p.m. | 1:18 a.m. | `COMPLETED` |
-| 14 | `TRACKED` | 1:02 a.m., stop unknown | no | 11:00 p.m. | 1:18 a.m. | `COMPLETED` (don't accuse) |
-| 15 | `TRACKED` | 12:40 a.m., stop 20 | yes | 11:00 p.m. | 12:45 a.m. | `CANCELLED` |
-| 16 | `COMPLETED` | 1:02 a.m., stop 39 | yes | 11:00 p.m. | 1:20 a.m. | `COMPLETED` (final) |
+| 9 | `TRACKED` | 12:05 – 12:40 a.m., stop 20 | no | 11:00 p.m. | 12:50 a.m. | `TRACKED` (quiet only 10 min) |
+| 10 | `TRACKED` | 12:05 – 12:40 a.m., stop 20 | no | 11:00 p.m. | 12:56 a.m. | `VANISHED` |
+| 11 | `TRACKED` | 12:05 – 12:40 a.m., stop 20 | no | 12:50 a.m. (outage after sighting) | 12:56 a.m. | `TRACKED` (can't tell) |
+| 12 | `VANISHED` | 12:05 – 1:00 a.m., stop 30 | no | 11:00 p.m. | 1:00 a.m. | `TRACKED` (seen again) |
+| 13 | `TRACKED` | 12:05 – 1:02 a.m., stop 39 | no | 11:00 p.m. | 1:18 a.m. | `COMPLETED` |
+| 14 | `TRACKED` | 12:05 – 1:02 a.m., stop unknown | no | 11:00 p.m. | 1:18 a.m. | `COMPLETED` (don't accuse) |
+| 15 | `TRACKED` | 12:05 – 12:40 a.m., stop 20 | yes | 11:00 p.m. | 12:45 a.m. | `CANCELLED` |
+| 16 | `COMPLETED` | 12:05 – 1:02 a.m., stop 39 | yes | 11:00 p.m. | 1:20 a.m. | `COMPLETED` (final) |
 | 17 | `CANCELLED` | 12:30 a.m., stop 5 | no | 11:00 p.m. | 12:30 a.m. | `CANCELLED` (final) |
 | 18 | `SCHEDULED` | never | yes | 11:00 p.m. | 1:05 a.m. | `CANCELLED` (announced, so not a ghost) |
+| 19 | `TRACKED` | 12:05 – 12:40 a.m., stop 20 | no | 12:30 a.m. (outage during the trip) | 12:56 a.m. | `TRACKED` (stop number may be stale) |
 
-Each example has a matching test in `TripStatusRulesTest`, marked with `// example N`.
+Each example has a matching test in `TripStatusRulesTest`, marked with `// example N`. "Stop" in the Seen column is the last seen stop sequence (the highest next stop reported). A single time means the trip was first and last seen at that moment.
 
 ## Mid-day schedule change
 
@@ -166,9 +171,11 @@ Built in `DailyPlanner.planDay` (one transaction), with `FeedVersionRepository.f
 
 ## To confirm later
 
-- **`current_stop_sequence` is not sent** (checked Dec 4: 0 of 328 vehicles). As written, rule 3 therefore always picks `COMPLETED` and `VANISHED` never fires. Candidates: the next stop's `stop_sequence` from the trip-updates feed for the same trip (present for every trip update that names a vehicle), or the PostGIS check (distance from the last position to the final stop). Decide when building the runner.
+- **Resolved Dec 4: the replacement for `current_stop_sequence`** (OC Transpo sends it for 0 of 328 vehicles). The last seen stop is now the highest next stop from the trip-updates feed (see Design decisions). Saved per poll in `trip_update_observations.next_stop_sequence` and per trip in `trip_statuses.last_seen_stop_sequence` (migration V4). In the Dec 4 snapshot, 252 of 328 buses had a trip update with a next stop; the other 76 have no trip update, so their stop stays unknown and they can only end as `COMPLETED`. First live check (10:14 p.m., Dec 4): 288 trip updates, 272 with a next stop, 0 buses without one.
+- **The next stop can lag behind the bus.** In the Dec 4 snapshot, 451 of 491 running trips (92%) had no prediction more than 60 s in the past; in 40 (8%) the first 1–8 predicted stops were already in the past. A lagging value makes a bus look further from the end, which points towards `VANISHED`. After the first real run of the runner, check the trips that became `VANISHED` (e.g. the distance from their last position to the final stop) and tune `near-end-stops` if needed.
+- **Is "healthy since the first sighting" enough to stop false `VANISHED`s?** It fixed the 20 from the Dec 4 outage (all `TRACKED` again on the next run). To check with a long run without restarts: if `VANISHED` trips still show the same bus on its next trip within minutes, add a rule "the bus moved on to another trip → `COMPLETED`".
+- **Trips seen before an outage stay `TRACKED` for the rest of the day** ("can't tell"). Correct by the rules, but a map would show them as tracked long after they ended. To revisit.
 - **Cancellations match planned trips** (checked Dec 4): on routes the app plans, all 4 cancelled trips were planned that day. 39 others were on routes with no trips planned at all, so they can't affect statuses.
-- **Where the last seen stop sequence is stored.** `trip_statuses` has `first_seen_at`, `last_seen_at` and `last_vehicle_id` but no stop sequence column. The runner can read it from `vehicle_observations` or a new column can be added; decide when building the runner.
 - **"Feed healthy since" is defined (Dec 4):** worked out from `feed_polls` by `FeedHealthService.current(now)`. Healthy = the newest feed of each type is at most 3 min old (`ghostbus.realtime.max-feed-age`); "since" = the start of the current unbroken stretch, the later of the two feeds. Checked over 1 h 42 min on Dec 4: the worst gap between new feeds was 136 s (vehicle positions) and 93 s (trip updates), so 3 minutes holds with 44 s of margin.
 - **A cancelled trip that runs anyway** stays `CANCELLED` (known limitation).
 - **Does the live feed switch to new trip IDs as soon as OC Transpo publishes?** The mid-day rule assumes yes. If the feed keeps the old IDs until the next service day, trips after the switch-over moment would be judged under IDs the feed doesn't use yet. Check with the first re-import after the API key arrives.

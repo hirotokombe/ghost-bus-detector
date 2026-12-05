@@ -7,6 +7,7 @@ public record TripFacts(TripStatus currentStatus,
                         Instant scheduledStart,
                         Instant scheduledEnd,
                         Integer lastStopSequence,
+                        Instant firstSeenAt,
                         Instant lastSeenAt,
                         Integer lastSeenStopSequence,
                         boolean cancelled) {
@@ -17,6 +18,9 @@ public record TripFacts(TripStatus currentStatus,
         Objects.requireNonNull(scheduledEnd, "scheduledEnd");
         if (scheduledEnd.isBefore(scheduledStart)) {
             throw new IllegalArgumentException("scheduledEnd is before scheduledStart");
+        }
+        if ((firstSeenAt == null) != (lastSeenAt == null)) {
+            throw new IllegalArgumentException("firstSeenAt and lastSeenAt must both be set or both be null");
         }
     }
 

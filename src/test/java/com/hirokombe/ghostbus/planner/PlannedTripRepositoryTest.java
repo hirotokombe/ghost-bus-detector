@@ -59,4 +59,17 @@ class PlannedTripRepositoryTest {
     void returnsNoTripsForNoServices() {
         assertEquals(List.of(), repository.findByServiceIds(Set.of()));
     }
+
+    @Test
+    void leavesOutTrainTrips() {
+        // A Line 4 train on the same service as T1 (route_type 0 = light rail)
+        jdbcTemplate.update("INSERT INTO routes (route_id, agency_id, route_short_name, route_type) "
+                + "VALUES ('4-354', '1', '4', 0)");
+        jdbcTemplate.update("INSERT INTO trips (trip_id, route_id, service_id, trip_headsign) "
+                + "VALUES ('TR1', '4-354', 'WK', 'Airport')");
+        jdbcTemplate.update("INSERT INTO stop_times (trip_id, stop_sequence, stop_id, arrival_time_seconds, departure_time_seconds) "
+                + "VALUES ('TR1', 1, 'A1', 28800, 28800), ('TR1', 2, 'C', 29400, 29400)");
+
+        assertEquals(List.of(T1), repository.findByServiceIds(Set.of("WK")));   // the bus only
+    }
 }

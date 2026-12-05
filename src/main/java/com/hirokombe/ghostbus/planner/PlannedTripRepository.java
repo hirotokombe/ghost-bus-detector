@@ -23,6 +23,7 @@ public class PlannedTripRepository {
             JOIN routes r      ON r.route_id = t.route_id
             JOIN stop_times st ON st.trip_id = t.trip_id
             WHERE t.service_id IN (:serviceIds)
+              AND r.route_type = 3   -- buses only: the live feeds have no trains, so train trips can't be judged
             GROUP BY t.trip_id, t.route_id, r.route_short_name, t.trip_headsign, t.direction_id
             ORDER BY first_departure, t.trip_id
             """;

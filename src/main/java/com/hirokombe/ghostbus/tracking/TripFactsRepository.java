@@ -21,7 +21,7 @@ public class TripFactsRepository {
     // Newest trip update per trip in the window decides "cancelled"; no trip update means not cancelled
     private static final String FIND_UNFINISHED = """
             SELECT ts.service_date, ts.trip_id, ts.status, ts.scheduled_start, ts.scheduled_end,
-                   ts.last_stop_sequence, ts.last_seen_at, ts.last_seen_stop_sequence,
+                   ts.last_stop_sequence, ts.first_seen_at, ts.last_seen_at, ts.last_seen_stop_sequence,
                    COALESCE(tu.schedule_relationship = 'CANCELED', FALSE) AS cancelled
             FROM trip_statuses ts
             LEFT JOIN (SELECT DISTINCT ON (start_date, trip_id) start_date, trip_id, schedule_relationship
@@ -54,12 +54,13 @@ public class TripFactsRepository {
 
     private UnfinishedTrip toUnfinishedTrip(ResultSet rs, int rowNum) throws SQLException {
         TripFacts facts = new TripFacts(
-                TripStatus.valueOf(rs.getString("status")),
+                TripStatus.valueOf(rs.getString("status")),               // "TRACKED" -> TripStatus.TRACKED
                 instant(rs, "scheduled_start"),
                 instant(rs, "scheduled_end"),
-                rs.getObject("last_stop_sequence", Integer.class),
-                instant(rs, "last_seen_at"),
-                rs.getObject("last_seen_stop_sequence", Integer.class),
+                rs.getObject("last_stop_sequence", Integer.class),         // NULL stays null (getInt would give 0)
+                instant(rs, "first_seen_at"),                              // new
+                instant(rs, "last_seen_at"),                               // null = never seen
+                rs.getObject("last_seen_stop_sequence", Integer.class),    // null = stop unknown
                 rs.getBoolean("cancelled"));
         return new UnfinishedTrip(rs.getObject("service_date", LocalDate.class), rs.getString("trip_id"), facts);
     }

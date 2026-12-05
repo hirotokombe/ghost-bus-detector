@@ -14,6 +14,12 @@ class TripFactsTest {
     @Test
     void endBeforeStartIsRejected() {
         assertThrows(IllegalArgumentException.class,
-                () -> new TripFacts(TripStatus.SCHEDULED, END, START, 40, null, null, false));
+                () -> new TripFacts(TripStatus.SCHEDULED, END, START, 40, null, null, null, false));
+    }
+
+    @Test
+    void onlyOneOfTheTwoSightingTimesIsRejected() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new TripFacts(TripStatus.TRACKED, START, END, 40, null, START, 20, false));
     }
 }

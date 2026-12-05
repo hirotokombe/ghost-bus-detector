@@ -60,19 +60,21 @@ class TripFactsRepositoryTest {
         assertEquals(DEC_1.date(), trips.get(0).serviceDate());
         assertEquals(new TripFacts(TripStatus.SCHEDULED,
                         est("2026-12-01T08:00"), est("2026-12-01T08:10"), 3,
-                        null, null, false),
+                        null, null, null, false),
                 trips.get(0).facts());
     }
 
     @Test
     void sightingsCopiedIntoTheRowAreIncluded() {
         jdbcTemplate.update("""
-                UPDATE trip_statuses SET status = 'TRACKED', last_seen_at = ?, last_seen_stop_sequence = 2
-                WHERE trip_id = 'T1'""", utc(est("2026-12-01T08:03")));
+                UPDATE trip_statuses
+                SET status = 'TRACKED', first_seen_at = ?, last_seen_at = ?, last_seen_stop_sequence = 2
+                WHERE trip_id = 'T1'""", utc(est("2026-12-01T08:01")), utc(est("2026-12-01T08:03")));
 
         TripFacts facts = factsOf("T1");
 
         assertEquals(TripStatus.TRACKED, facts.currentStatus());
+        assertEquals(est("2026-12-01T08:01"), facts.firstSeenAt());
         assertEquals(est("2026-12-01T08:03"), facts.lastSeenAt());
         assertEquals(2, facts.lastSeenStopSequence());
     }

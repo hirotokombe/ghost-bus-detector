@@ -133,6 +133,24 @@ class TripStatusRulesTest {
                         healthySince1230, est("2026-11-30T00:56")));
     }
 
+    // Seen 12:05–12:40 a.m. heading to stop 20 of 40; the same bus first seen on another trip at this time
+    private static TripFacts seenThenBusOnAnotherTrip(String busNextSeenAt) {
+        return new TripFacts(TripStatus.TRACKED, START, END, 40,
+                est("2026-11-30T00:05"), est("2026-11-30T00:40"), 20, false, est(busNextSeenAt));
+    }
+
+    @Test
+    void busOnItsNextTripSoonAfterIsCompleted() {   // example 20
+        assertEquals(TripStatus.COMPLETED,
+                RULES.decide(seenThenBusOnAnotherTrip("2026-11-30T00:41"), HEALTHY, est("2026-11-30T00:56")));
+    }
+
+    @Test
+    void busOnAnotherTripOnlyMuchLaterIsVanished() {   // example 21
+        assertEquals(TripStatus.VANISHED,
+                RULES.decide(seenThenBusOnAnotherTrip("2026-11-30T01:10"), HEALTHY, est("2026-11-30T01:12")));
+    }
+
     // CANCELLED AND FINAL STATES
     @Test
     void trackedThenCancelledIsCancelled() {   // example 15

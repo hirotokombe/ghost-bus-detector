@@ -10,7 +10,8 @@ public record TripFacts(TripStatus currentStatus,
                         Instant firstSeenAt,
                         Instant lastSeenAt,
                         Integer lastSeenStopSequence,
-                        boolean cancelled) {
+                        boolean cancelled,
+                        Instant busNextSeenAt) {   // when the same bus was first seen on a later trip; null if not
 
     public TripFacts {
         Objects.requireNonNull(currentStatus, "currentStatus");
@@ -22,6 +23,14 @@ public record TripFacts(TripStatus currentStatus,
         if ((firstSeenAt == null) != (lastSeenAt == null)) {
             throw new IllegalArgumentException("firstSeenAt and lastSeenAt must both be set or both be null");
         }
+    }
+
+    // Same facts when the bus hasn't been seen on another trip
+    public TripFacts(TripStatus currentStatus, Instant scheduledStart, Instant scheduledEnd,
+                     Integer lastStopSequence, Instant firstSeenAt, Instant lastSeenAt,
+                     Integer lastSeenStopSequence, boolean cancelled) {
+        this(currentStatus, scheduledStart, scheduledEnd, lastStopSequence, firstSeenAt, lastSeenAt,
+                lastSeenStopSequence, cancelled, null);
     }
 
     public boolean seen() {

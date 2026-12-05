@@ -22,7 +22,12 @@ public class TripFactsRepository {
     private static final String FIND_UNFINISHED = """
             SELECT ts.service_date, ts.trip_id, ts.status, ts.scheduled_start, ts.scheduled_end,
                    ts.last_stop_sequence, ts.first_seen_at, ts.last_seen_at, ts.last_seen_stop_sequence,
-                   COALESCE(tu.schedule_relationship = 'CANCELED', FALSE) AS cancelled
+                   COALESCE(tu.schedule_relationship = 'CANCELED', FALSE) AS cancelled,
+                   (SELECT MIN(other.first_seen_at)
+                    FROM trip_statuses other
+                    WHERE other.last_vehicle_id = ts.last_vehicle_id
+                      AND other.trip_id <> ts.trip_id
+                      AND other.last_seen_at > ts.last_seen_at) AS bus_next_seen_at
             FROM trip_statuses ts
             LEFT JOIN (SELECT DISTINCT ON (start_date, trip_id) start_date, trip_id, schedule_relationship
                        FROM trip_update_observations
@@ -61,7 +66,8 @@ public class TripFactsRepository {
                 instant(rs, "first_seen_at"),                              // new
                 instant(rs, "last_seen_at"),                               // null = never seen
                 rs.getObject("last_seen_stop_sequence", Integer.class),    // null = stop unknown
-                rs.getBoolean("cancelled"));
+                rs.getBoolean("cancelled"),
+                instant(rs, "bus_next_seen_at"));
         return new UnfinishedTrip(rs.getObject("service_date", LocalDate.class), rs.getString("trip_id"), facts);
     }
 

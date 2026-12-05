@@ -40,7 +40,7 @@ ghostbus:
   engine:
     grace-period: PT10M
     quiet-time: PT15M
-    near-end-stops: 2
+    near-end-stops: 3
 
   realtime:
     enabled: true

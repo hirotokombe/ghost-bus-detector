@@ -148,6 +148,32 @@ class TripStatusRunnerTest {
     }
 
     @Test
+    void quietFarFromTheEndButBusOnItsNextTripCompletes() {
+        pretendT1HasStops(40);
+        busReport("T1", "4001", "2026-12-01T08:02");
+        tripUpdate("T1", "4001", 20, "SCHEDULED", "2026-12-01T08:02:30");
+        runner.run(est("2026-12-01T08:03"));            // TRACKED, heading to stop 20
+
+        busReport("T2", "4001", "2026-12-01T08:04");     // the same bus now reports another trip
+        runner.run(est("2026-12-01T08:20"));            // quiet 18 min, 20 < 40 − 2, but the bus moved on
+
+        assertEquals("COMPLETED", statusOf("T1"));
+    }
+
+    @Test
+    void addedTripRunAtThePlannedTimeIsNotAGhost() {
+        jdbcTemplate.update("""
+                INSERT INTO vehicle_observations (received_at, vehicle_timestamp, vehicle_id, trip_id, route_id,
+                                                  start_date, start_time_seconds, schedule_relationship)
+                VALUES (?, ?, '4696', '-1104212182', '11', ?, 28800, 'NEW')""",
+                utc(est("2026-12-01T08:02:20")), utc(est("2026-12-01T08:02")), DEC_1.date());
+
+        runner.run(est("2026-12-01T08:30"));   // T1 ended at 8:10, feed healthy since 7:00
+
+        assertEquals("COMPLETED", statusOf("T1"));   // without 6p: GHOST
+    }
+
+    @Test
     void quietNearTheEndCompletes() {
         pretendT1HasStops(40);
         busReport("T1", "4001", "2026-12-01T08:02");

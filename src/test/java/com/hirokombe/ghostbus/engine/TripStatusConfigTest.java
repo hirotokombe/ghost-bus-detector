@@ -25,7 +25,7 @@ class TripStatusConfigTest {
     void limitsComeFromApplicationYaml() {
         assertEquals(Duration.ofMinutes(10), limits.gracePeriod());
         assertEquals(Duration.ofMinutes(15), limits.quietTime());
-        assertEquals(2, limits.nearEndStops());
+        assertEquals(3, limits.nearEndStops());
         assertNotNull(rules);   // Spring could build the rules from those limits
     }
 }

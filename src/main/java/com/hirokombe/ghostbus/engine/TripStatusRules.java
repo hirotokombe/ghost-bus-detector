@@ -54,10 +54,19 @@ public class TripStatusRules {
         if (trip.lastSeenStopSequence() >= trip.lastStopSequence() - limits.nearEndStops()) {
             return TripStatus.COMPLETED;
         }
+        if (busMovedOn(trip)) {   // the same bus was soon on another trip, so it finished this one
+            return TripStatus.COMPLETED;
+        }
         // Watched the whole trip without a break, so the stop number isn't from before an outage
         if (feed.isHealthySince(trip.firstSeenAt())) {
             return TripStatus.VANISHED;
         }
         return TripStatus.TRACKED;
+    }
+
+    // The bus was seen on another trip within the quiet time after its last sighting on this one
+    private boolean busMovedOn(TripFacts trip) {
+        Instant limit = trip.lastSeenAt().plus(limits.quietTime());
+        return trip.busNextSeenAt() != null && trip.busNextSeenAt().isBefore(limit);
     }
 }

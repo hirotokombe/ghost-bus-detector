@@ -79,6 +79,21 @@ class TripFactsRepositoryTest {
         assertEquals(2, facts.lastSeenStopSequence());
     }
 
+    @Test
+    void busNextSeenAtIsWhenTheSameBusStartedAnotherTrip() {
+        jdbcTemplate.update("""
+                UPDATE trip_statuses
+                SET status = 'TRACKED', first_seen_at = ?, last_seen_at = ?, last_vehicle_id = '4001'
+                WHERE trip_id = 'T1'""", utc(est("2026-12-01T08:01")), utc(est("2026-12-01T08:09")));
+        jdbcTemplate.update("""
+                UPDATE trip_statuses
+                SET status = 'TRACKED', first_seen_at = ?, last_seen_at = ?, last_vehicle_id = '4001'
+                WHERE trip_id = 'T2'""", utc(est("2026-12-01T08:10")), utc(est("2026-12-01T08:12")));
+
+        assertEquals(est("2026-12-01T08:10"), factsOf("T1").busNextSeenAt());   // T2's first sighting
+        assertNull(factsOf("T2").busNextSeenAt());                              // nothing after T2 yet
+    }
+
     @ParameterizedTest
     @EnumSource(value = TripStatus.class, names = {"CANCELLED", "COMPLETED"}, mode = EnumSource.Mode.EXCLUDE)
     void everyOtherStatusIsStillToDecide(TripStatus status) {

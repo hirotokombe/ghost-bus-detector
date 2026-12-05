@@ -61,7 +61,8 @@ public class TripStatusRunner {
         long start = System.nanoTime();
         Instant since = (lastRunAt == null) ? now.minus(CATCH_UP) : lastRunAt.minus(lookback);
         Integer changed = transaction.execute(status -> {
-            int newSightings = sightings.mergeVehicleSightings(since);
+            int newSightings = sightings.mergeVehicleSightings(since)
+                    + sightings.mergeAddedTripSightings(since, zone);
             int furtherAlong = sightings.mergeNextStops(since);
             FeedHealth feed = feedHealth.current(now);
             LocalDate yesterday = LocalDate.ofInstant(now, zone).minusDays(1);   // after-midnight trips

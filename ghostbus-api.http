@@ -13,3 +13,9 @@ GET http://localhost:8080/api/trips?status=BANANA
 
 ### Bad date: 400
 GET http://localhost:8080/api/trips?date=05/12/2026
+
+### Stats today
+GET http://localhost:8080/api/stats
+
+### Stats for Friday
+GET http://localhost:8080/api/stats?date=2026-12-04

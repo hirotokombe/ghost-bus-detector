@@ -103,6 +103,22 @@ class FeedPollRepositoryTest {
                 repository.sightingsSince(VEHICLE_POSITIONS, at("19:59:00")));
     }
 
+    @Test
+    void latestSuccessIgnoresFailuresAndTheOtherFeed() {
+        repository.insert(FeedPoll.succeeded(VEHICLE_POSITIONS, at("19:27:48"), at("19:26:58"), 364));
+        repository.insert(FeedPoll.succeeded(VEHICLE_POSITIONS, at("19:28:49"), at("19:27:58"), 368));
+        repository.insert(FeedPoll.succeeded(TRIP_UPDATES, at("19:28:50"), at("19:28:20"), 736));
+        repository.insert(FeedPoll.failed(VEHICLE_POSITIONS, at("19:29:20"), 500, "HTTP 500"));
+
+        assertEquals(Optional.of(FeedPoll.succeeded(VEHICLE_POSITIONS, at("19:28:49"), at("19:27:58"), 368)),
+                repository.latestSuccess(VEHICLE_POSITIONS));
+    }
+
+    @Test
+    void noPollsYetMeansNoLatestSuccess() {
+        assertEquals(Optional.empty(), repository.latestSuccess(TRIP_UPDATES));
+    }
+
     private static Instant at(String utcTime) {
         return Instant.parse("2026-12-04T" + utcTime + "Z");
     }

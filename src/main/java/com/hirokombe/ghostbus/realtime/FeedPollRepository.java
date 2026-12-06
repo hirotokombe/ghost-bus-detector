@@ -37,6 +37,15 @@ public class FeedPollRepository {
             ORDER BY first_seen_at
             """;
 
+    // Newest successful poll of one feed type (uses the feed_type, polled_at index)
+    private static final String LATEST_SUCCESS = """
+            SELECT polled_at, feed_timestamp, entity_count
+            FROM feed_polls
+            WHERE feed_type = ? AND success AND feed_timestamp IS NOT NULL
+            ORDER BY polled_at DESC
+            LIMIT 1
+            """;
+
     private final JdbcTemplate jdbcTemplate;
 
     public FeedPollRepository(JdbcTemplate jdbcTemplate) {
@@ -61,6 +70,17 @@ public class FeedPollRepository {
                 .map(OffsetDateTime::toInstant);
     }
 
+    public Optional<FeedPoll> latestSuccess(FeedType feedType) {
+        return jdbcTemplate.query(LATEST_SUCCESS, (rs, rowNum) -> FeedPoll.succeeded(
+                        feedType,
+                        rs.getObject("polled_at", OffsetDateTime.class).toInstant(),
+                        rs.getObject("feed_timestamp", OffsetDateTime.class).toInstant(),
+                        rs.getInt("entity_count")
+                ), feedType.name())
+                .stream()
+                .findFirst();
+    }
+
     public List<FeedSighting> sightingsSince(FeedType feedType, Instant since) {
         return jdbcTemplate.query(SIGHTINGS_SINCE, (rs, rowNum) -> new FeedSighting(
                         rs.getObject("feed_timestamp", OffsetDateTime.class).toInstant(),
@@ -72,4 +92,5 @@ public class FeedPollRepository {
     private static OffsetDateTime utc(Instant instant) {
         return instant == null ? null : instant.atOffset(ZoneOffset.UTC);
     }
+
 }

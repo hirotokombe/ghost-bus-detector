@@ -18,7 +18,11 @@
 <main>
     <div id="map"></div>
     <aside id="panel">
-        <p>Trip lists and route counts will appear here.</p>
+        <h2>Today's trips that didn't run as planned</h2>
+        <label>Route
+            <select id="route-filter"><option value="">All routes</option></select>
+        </label>
+        <div id="trip-lists"><p>Loading trips</p></div>
     </aside>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"

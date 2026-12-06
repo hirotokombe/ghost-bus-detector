@@ -57,6 +57,11 @@ function when(instant) {
     return `${date.toLocaleDateString('en-CA', { timeZone: TIME_ZONE, month: 'short', day: 'numeric' })}, ${clock(instant)}`;
 }
 
+// "3:52 p.m." in Ottawa time, for schedule times
+function shortTime(instant) {
+    return new Date(instant).toLocaleTimeString('en-CA', { timeZone: TIME_ZONE, hour: 'numeric', minute: '2-digit' });
+}
+
 // Adds one line of plain text (never read as HTML)
 function addLine(parent, text, className) {
     const line = document.createElement('div');
@@ -123,6 +128,84 @@ function showLegend(features, receivedAt) {
     }
 }
 
+// Side panel: today's trips that didn't run as planned
+const SECTIONS = [
+    { key: 'ghost',     title: 'Ghosts',             note: "Never seen, while the feed was watched from the trip's start to its end." },
+    { key: 'vanished',  title: 'Vanished',           note: 'Seen, then stopped reporting far from the last stop.' },
+    { key: 'late',      title: 'Late, not seen yet', note: 'Over 10 min past the start and not seen; may still show up.' },
+    { key: 'notJudged', title: 'Not judged',         note: 'Ended without a sighting while the app was not watching the whole time.' }
+];
+const openSections = new Set(['ghost', 'vanished', 'late']);   // "Not judged" starts closed
+const routeFilter = document.getElementById('route-filter');
+let tripGroups = null;
+
+// MISSING splits at the scheduled end: before it the bus may still come, after it we can't tell
+function groupTrips(ghosts, vanished, missing, now) {
+    return {
+        ghost: ghosts,
+        vanished: vanished,
+        late: missing.filter(trip => Date.parse(trip.scheduledEnd) > now),
+        notJudged: missing.filter(trip => Date.parse(trip.scheduledEnd) <= now)
+    };
+}
+
+// Route-number order: shorter names first, then text (6, 25, 39, E1, 105)
+function byRouteNumber(a, b) {
+    return a.length - b.length || a.localeCompare(b);
+}
+
+function fillRouteFilter(groups) {
+    const routes = new Set();
+    for (const trips of Object.values(groups)) {
+        for (const trip of trips) routes.add(trip.route);
+    }
+    const chosen = routeFilter.value;
+    if (chosen) routes.add(chosen);   // keep the choice even if its trips are gone
+    routeFilter.replaceChildren(new Option('All routes', ''));
+    for (const route of [...routes].sort(byRouteNumber)) routeFilter.add(new Option(route, route));
+    routeFilter.value = chosen;
+}
+
+function detailFor(trip, key) {
+    const times = `${shortTime(trip.scheduledStart)} to ${shortTime(trip.scheduledEnd)}`;
+    if (key !== 'vanished') return times;
+    const stop = trip.lastSeenStop != null && trip.lastStop != null
+        ? ` at stop ${trip.lastSeenStop} of ${trip.lastStop}` : '';
+    return `${times}; bus ${trip.vehicleId ?? '?'} last seen ${shortTime(trip.lastSeenAt)}${stop}`;
+}
+
+function tripItem(trip, key) {
+    const item = document.createElement('li');
+    addLine(item, `Route ${trip.route} to ${trip.headsign ?? '?'}`, 'trip-title');
+    addLine(item, detailFor(trip, key), 'trip-detail');
+    return item;
+}
+
+function showTrips() {
+    if (tripGroups == null) return;   // nothing loaded yet
+    const route = routeFilter.value;
+    const box = document.getElementById('trip-lists');
+    box.replaceChildren();
+    for (const section of SECTIONS) {
+        const trips = tripGroups[section.key].filter(trip => !route || trip.route === route);
+        const block = document.createElement('details');
+        block.open = openSections.has(section.key);
+        block.addEventListener('toggle', () => {
+            if (block.open) openSections.add(section.key); else openSections.delete(section.key);
+        });
+        const summary = document.createElement('summary');
+        summary.textContent = `${section.title} (${trips.length})`;
+        block.append(summary);
+        addLine(block, section.note, 'section-note');
+        const list = document.createElement('ul');
+        for (const trip of trips) list.append(tripItem(trip, section.key));
+        block.append(list);
+        box.append(block);
+    }
+}
+
+routeFilter.addEventListener('change', showTrips);
+
 const banner = document.getElementById('feed-banner');
 let shownSnapshot = null;   // receivedAt of the buses now on the map
 
@@ -171,11 +254,20 @@ async function getJson(url) {
 
 async function refresh() {
     try {
-        const [buses, health] = await Promise.all([getJson('/api/vehicles/live'), getJson('/api/feed/health')]);
+        const [buses, health, ghosts, vanished, missing] = await Promise.all([
+            getJson('/api/vehicles/live'),
+            getJson('/api/feed/health'),
+            getJson('/api/trips?status=GHOST'),
+            getJson('/api/trips?status=VANISHED'),
+            getJson('/api/trips?status=MISSING')
+        ]);
         showBuses(buses.features);
         showLegend(buses.features, buses.receivedAt);
         shownSnapshot = buses.receivedAt;
         showFeedState(health);
+        tripGroups = groupTrips(ghosts.trips, vanished.trips, missing.trips, Date.parse(health.checkedAt));
+        fillRouteFilter(tripGroups);
+        showTrips();
     } catch (error) {
         console.warn('Could not refresh; keeping the last positions.', error);
         showUnreachable();

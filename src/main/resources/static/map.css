@@ -23,3 +23,12 @@ main { flex: 1; display: flex; min-height: 0; }
 
 /* Old positions: every bus dot turns grey and faint */
 #map.stale .leaflet-overlay-pane { filter: grayscale(1); opacity: 0.45; }
+
+#panel h2 { margin: 0 0 8px; font-size: 1rem; }
+#route-filter { margin-left: 6px; }
+#trip-lists details { margin-top: 14px; }
+#trip-lists summary { font-weight: 600; cursor: pointer; }
+.section-note { margin: 2px 0 6px; font-size: 0.8rem; color: #555; }
+#trip-lists ul { list-style: none; margin: 0; padding: 0; }
+#trip-lists li { padding: 5px 0; border-bottom: 1px solid #eee; }
+.trip-detail { font-size: 0.8rem; color: #555; }

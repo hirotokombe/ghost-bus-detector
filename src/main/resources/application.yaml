@@ -56,3 +56,7 @@ ghostbus:
     initial-delay: PT45S
     interval: PT30S
     lookback: PT5M
+
+  server:
+    compression:
+      enabled: true   # gzip JSON responses over 2 kB (the missing-trips list is ~420 kB)

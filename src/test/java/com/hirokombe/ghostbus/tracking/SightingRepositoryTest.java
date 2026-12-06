@@ -185,6 +185,34 @@ class SightingRepositoryTest {
                 "SELECT last_vehicle_id FROM trip_statuses WHERE trip_id = 'T2'", String.class));
     }
 
+    @Test
+    void addedTripMatchesTheOnlyFreeTripWhenAnotherBusRunsItsTwin() {
+        tripStatuses.insertScheduled(DEC_1, feedVersionId(),
+                List.of(new PlannedTrip("T3", "11", "11", "To A", 1, 28800, 29400, 3)));   // 8:00 the other way
+        busReport("T3", "2026-12-01", "4814", "2026-12-01T08:01");                          // T3 under its own ID
+        repository.mergeVehicleSightings(est("2026-12-01T07:55"));
+        addedTripReport("-1648991245", "2026-12-01", 28800, "2227", "2026-12-01T08:02");
+
+        assertEquals(1, repository.mergeAddedTripSightings(est("2026-12-01T07:55"), OTTAWA));
+        assertEquals("2227", textOf("last_vehicle_id"));                                     // T1 got bus 2227
+        assertEquals("4814", lastVehicleOf("T3"));                                           // T3 untouched
+    }
+
+    @Test
+    void addedTripIsMatchedOnceTheTwinsBusShowsUp() {
+        tripStatuses.insertScheduled(DEC_1, feedVersionId(),
+                List.of(new PlannedTrip("T3", "11", "11", "To A", 1, 28800, 29400, 3)));
+        addedTripReport("-1648991245", "2026-12-01", 28800, "2227", "2026-12-01T08:02");
+        assertEquals(0, repository.mergeAddedTripSightings(est("2026-12-01T07:55"), OTTAWA));   // both free: can't tell
+
+        busReport("T3", "2026-12-01", "4814", "2026-12-01T08:03");                          // the twin's bus appears
+        repository.mergeVehicleSightings(est("2026-12-01T07:55"));
+        addedTripReport("-1648991245", "2026-12-01", 28800, "2227", "2026-12-01T08:04");
+
+        assertEquals(1, repository.mergeAddedTripSightings(est("2026-12-01T07:55"), OTTAWA));
+        assertEquals("2227", textOf("last_vehicle_id"));
+    }
+
     // HELPERS
 
     // A bus reports trip T1 at this time; we receive it 20 s later
@@ -215,6 +243,11 @@ class SightingRepositoryTest {
 
     private String textOf(String column) {
         return jdbcTemplate.queryForObject("SELECT " + column + " FROM trip_statuses WHERE trip_id = 'T1'", String.class);
+    }
+
+    private String lastVehicleOf(String tripId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT last_vehicle_id FROM trip_statuses WHERE trip_id = ?", String.class, tripId);
     }
 
     private Integer intOf(String column) {

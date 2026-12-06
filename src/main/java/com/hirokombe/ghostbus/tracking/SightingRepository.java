@@ -52,7 +52,7 @@ public class SightingRepository {
             """;
 
     // A bus on an added trip (no planned trip ID) counts as a sighting of the planned trip with the same route,
-    // service day and start time: only if exactly one planned trip matches, and nobody else is running it
+    // service day and start time: only if exactly one such trip is free (no other bus is running it)
     private static final String MERGE_ADDED_TRIP_SIGHTINGS = """
             UPDATE trip_statuses ts
             SET first_seen_at   = LEAST(ts.first_seen_at, s.first_seen),
@@ -83,7 +83,8 @@ public class SightingRepository {
                    FROM trip_statuses same
                    WHERE same.service_date = ts.service_date
                      AND same.route_id = ts.route_id
-                     AND same.scheduled_start = ts.scheduled_start) = 1
+                     AND same.scheduled_start = ts.scheduled_start
+                     AND (same.first_seen_at IS NULL OR same.last_vehicle_id = s.last_vehicle)) = 1
             """;
 
     private final JdbcTemplate jdbcTemplate;

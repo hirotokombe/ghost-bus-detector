@@ -118,6 +118,7 @@ function showLegend(features, receivedAt) {
     const box = legend.getContainer();
     box.replaceChildren();
     addLine(box, `${features.length} buses at ${clock(receivedAt)}`, 'legend-title');
+    addLine(box, '', 'legend-age').id = 'positions-age';   // filled in every second
     for (const [kind, k] of Object.entries(KINDS)) {
         const row = addLine(box, `${k.label}: ${counts[kind]}`);
         const dot = document.createElement('span');
@@ -259,6 +260,19 @@ function showRouteChoice() {
 
 routeFilter.addEventListener('change', showRouteChoice);
 
+// "Positions 25 s old", counted up every second between refreshes
+let positionsAgeAtFetch = null;   // seconds, measured by the server
+let fetchedAt = 0;                // performance.now() when that answer arrived
+
+function showPositionsAge() {
+    const line = document.getElementById('positions-age');
+    if (line == null || positionsAgeAtFetch == null) return;
+    const seconds = Math.round(positionsAgeAtFetch + (performance.now() - fetchedAt) / 1000);
+    line.textContent = seconds < 120 ? `Updated ${seconds} sec ago` : `Updated ${Math.round(seconds / 60)} min ago`;
+}
+
+setInterval(showPositionsAge, 1000);
+
 const banner = document.getElementById('feed-banner');
 let shownSnapshot = null;   // receivedAt of the buses now on the map
 
@@ -319,6 +333,9 @@ async function refresh() {
         showLegend(buses.features, buses.receivedAt);
         shownSnapshot = buses.receivedAt;
         showFeedState(health);
+        positionsAgeAtFetch = health.vehiclePositions?.ageSeconds ?? null;
+        fetchedAt = performance.now();
+        showPositionsAge();
         tripGroups = groupTrips(ghosts.trips, vanished.trips, missing.trips, Date.parse(health.checkedAt));
         fillRouteFilter(tripGroups);
         showTrips();

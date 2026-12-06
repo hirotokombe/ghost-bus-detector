@@ -42,3 +42,5 @@ main { flex: 1; display: flex; min-height: 0; }
 #route-table tr.chosen { background: #e7f1fb; font-weight: 600; }
 #route-table td.bad { color: #d1242f; font-weight: 600; }
 #route-table-note { margin: 4px 0 16px; font-size: 0.8rem; color: #555; }
+
+.legend-age { font-size: 0.8rem; color: #555; }

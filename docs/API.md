@@ -86,7 +86,7 @@ Four read-only endpoints that the live map and anyone curious can call. All retu
     { "type": "Feature",
       "geometry": { "type": "Point", "coordinates": [-75.59078979492188, 45.4212532043457] },
       "properties": { "vehicleId": "2106", "route": "25", "tripId": "28299100", "headsign": "Millennium",
-                      "status": "TRACKED", "bearing": 64.0, "speedMps": 21.904959, "reportedAt": "2026-12-06T03:27:52Z" } },
+        "status": "TRACKED", "bearing": 64.0, "speedMps": 21.904959, "reportedAt": "2026-12-06T03:27:52Z" } },
     "…"
   ]
 }
@@ -143,10 +143,10 @@ Every refresh sends six requests at once (`Promise.all`): `/api/vehicles/live`, 
 
 | Case | Seen | How the map shows it |
 | --- | --- | --- |
-| `MISSING` mostly means "not watched" | 1,396 of Saturday's 4,723 trips, mostly before the app's first start at 12:16 p.m.; 5,580 of Friday's 7,438; 1,439 on Sunday Dec 6 at 2:17 p.m. (the app didn't run overnight and was restarted four times while testing) | Split at the scheduled end: "late, not seen yet" while the trip could still run (2 at 2:17 p.m.), "not judged" afterwards (1,437), closed by default. After the end, the rules only leave a trip `MISSING` when the feed wasn't healthy the whole time; a trip that ended in the last 30 s can show as "not judged" for one runner pass before it becomes `GHOST` |
+| `MISSING` mostly means "not watched" | 1,396 of Saturday's 4,723 trips, mostly before the app's first start at 12:16 p.m.; 5,580 of Friday's 7,438; 1,439 on Sunday Dec 6 at 2:17 p.m. (the app was off from 12:14 a.m. to 1:34 p.m., then restarted while the map was being built) | Split at the scheduled end: "late, not seen yet" while the trip could still run (2 at 2:17 p.m.), "not judged" afterwards (1,437), closed by default. After the end, the rules only leave a trip `MISSING` when the feed wasn't healthy the whole time; a trip that ended in the last 30 s can show as "not judged" for one runner pass before it becomes `GHOST` |
 | A bus on a trip marked `CANCELLED` | 5 of 167 buses on Dec 5 at 10:29 p.m. (routes 168, 58, 14, 12, 41; two of them moving); 1 of 247 on Dec 6 at 2:55 p.m. | White dot with a red ring and the popup note "This trip was announced as cancelled, but this bus is reporting it." A cancelled trip that runs anyway stays `CANCELLED` (known limitation) |
 | `status: null` | 6 buses on Dec 5 (one added trip, and five on routes 404–406 with schedule-like trip IDs: why those have no planned row is **to confirm**); 4 on Dec 6 at 2:00 p.m., all on trip IDs that aren't in the schedule (three negative IDs, and `2000000202` on route 7) | Grey dot, "Unplanned trip", popup "No trip with this ID is planned today." |
-| A bus on an added trip that runs a planned trip | Dec 6: bus 2227 ran route 10's 1:40 p.m. trip to Hurdman as added trip `-104914678` | Grey, because the map joins buses to trips by trip ID. The runner can match such a sighting to the planned trip (`mergeAddedTripSightings`), but this one wasn't matched (see `docs/TRACKING.md`) |
+| A bus on an added trip that runs a planned trip | Dec 6: bus 2227 ran route 10's 1:40 p.m. trip to Hurdman as added trip `-104914678` | Grey, because the map joins buses to trips by trip ID. The runner matches such a sighting to the planned trip (`mergeAddedTripSightings`, since the evening of Dec 6 also when two planned trips share the start), but the map still draws the bus grey |
 | `SCHEDULED` / `DUE` on a moving bus | 2 and 3 buses on Dec 5; 3 and 2 on Dec 6 at 1:45 p.m. | Blue like a running bus, with the popup note "Just started reporting; the status catches up within 30 s." (The runner copies sightings every 30 s, so it can be one run behind.) |
 | An old snapshot | `receivedAt` far in the past after an outage or restart | Red banner "Bus positions are N min old" or "Can't reach the app", and every dot greyed (one CSS class on the map's marker layer) |
 

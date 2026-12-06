@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Ottawa Ghost-Bus Detector</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+          integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+    <link rel="stylesheet" href="map.css">
+</head>
+<body>
+<header>
+    <h1>Ottawa Ghost-Bus Detector</h1>
+    <p class="note">Unofficial project, not affiliated with OC Transpo.
+        Data: OC Transpo GTFS and GTFS-Realtime feeds.</p>
+</header>
+<main>
+    <div id="map"></div>
+    <aside id="panel">
+        <p>Trip lists and route counts will appear here.</p>
+    </aside>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<script src="map.js"></script>
+</body>
+</html>

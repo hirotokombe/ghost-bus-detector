@@ -6,7 +6,9 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 
 > **Not affiliated with OC Transpo or the City of Ottawa.** This is an independent personal project that uses OC Transpo's public open data.
 
-**Status:** in development. The app runs end to end on live data: it loads OC Transpo's schedule by itself, plans each day's bus trips (calendar plus exceptions, real clock times including daylight-saving days), polls both live feeds every 30 seconds, and every 30 seconds decides each trip's status (`TRACKED`, `GHOST`, `CANCELLED`, `VANISHED`, …) with tested rules. It only accuses OC Transpo when the live feed was working the whole time, and keeps a verdict once made. A REST API serves the results: feed health, trips by route and status, counts per route, and live bus positions as GeoJSON. In its first two days on live data it found real ghost buses, among them one vehicle's whole schedule from 3:52 p.m. that never ran (routes 39, 38 and 25), and every false accusation found along the way was traced and either fixed or documented. Next: the live map. See [Roadmap](#roadmap).
+**Status:** in development. The app runs end to end on live data: it loads OC Transpo's schedule by itself, plans each day's bus trips (calendar plus exceptions, real clock times including daylight-saving days), polls both live feeds every 30 seconds, and every 30 seconds decides each trip's status (`TRACKED`, `GHOST`, `CANCELLED`, `VANISHED`, …) with tested rules. It only accuses OC Transpo when the live feed was working the whole time, and keeps a verdict once made. A REST API serves the results, and a live map shows every bus, whether the feed can be trusted right now, today's counts per route and the trips that didn't run as planned. In its first days on live data it found real ghost buses, among them one vehicle's whole schedule from 3:52 p.m. that never ran (routes 39, 38 and 25), and every false accusation found along the way was traced and either fixed or documented. Next: deployment. See [Roadmap](#roadmap).
+
+![The live map on Sunday, Dec 6, 2026: every bus in OC Transpo's live feed, the feed-health banner, today's counts per route and the trips that didn't run as planned](docs/images/map.png)
 
 ---
 
@@ -29,9 +31,10 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 
    The exact rules, a state diagram and 23 worked examples are in [`docs/STATE_ENGINE.md`](docs/STATE_ENGINE.md); how they are applied to live data, and what that found, is in [`docs/TRACKING.md`](docs/TRACKING.md).
 
-4. **Serve it.** A read-only REST API ([`docs/API.md`](docs/API.md)): feed health, one day's trips filtered by route and status, trips per status for each route (most ghosts first), and every live bus as GeoJSON. A live Leaflet map comes next.
+4. **Serve it.** A read-only REST API ([`docs/API.md`](docs/API.md)): feed health, one day's trips filtered by route and status, trips per status for each route (most ghosts first), and every live bus as GeoJSON.
+5. **Show it.** A live Leaflet map at `http://localhost:8080/`, refreshed every 30 seconds: every bus coloured by its trip's status, a banner that says whether the feed can be trusted right now, the day's counts and the routes with the most problems, and lists of ghost, vanished, late and not-judged trips with a route filter.
 
-It also watches the health of the live feed itself: if the feed stops updating, missing data doesn't mean missing buses, so no trip is marked as a ghost during an outage.
+It also watches the health of the live feed itself: if the feed stops updating, missing data doesn't mean missing buses, so no trip is marked as a ghost during an outage, and the map greys out its buses.
 
 ## Architecture
 
@@ -43,8 +46,8 @@ flowchart LR
     poller --> db
     planner["Daily planner<br/>(every 15 min)"] --> db
     engine["Trip status runner<br/>(every 30 s)"] <--> db
-    db --> api["REST API"]
-    api --> map["Leaflet map (next)"]
+    db --> api["REST API<br/>(gzip)"]
+    api --> map["Leaflet map<br/>(every 30 s)"]
 ```
 
 The schedule loader and the calendar logic are kept in their own package (`gtfs`) with no ghost-bus logic in them, so they can be reused by other projects on the same data (a RAPTOR trip planner is planned next).
@@ -59,6 +62,7 @@ The schedule loader and the calendar logic are kept in their own package (`gtfs`
 | Data access | `JdbcTemplate` with transactions, batch inserts and PostgreSQL `COPY` for bulk loading (compared against JPA `saveAll`) |
 | CSV parsing | Apache Commons CSV, streamed row by row |
 | Realtime feed | Protocol Buffers: Java classes generated from the official `gtfs-realtime.proto` on every build (`protobuf-maven-plugin`, `protoc` 4.36.2) |
+| Map | Plain HTML, CSS and JavaScript served by Spring Boot (no build step), Leaflet 1.9.4, OpenStreetMap tiles |
 | Tests | JUnit 5, Mockito, Testcontainers, `@WebMvcTest` with `MockMvcTester` |
 | Build / run | Maven wrapper, Docker Compose, GitHub Actions, JaCoCo |
 
@@ -138,7 +142,20 @@ With the app running, every endpoint answers on port 8080; `http/ghostbus-api.ht
 | `GET /api/stats?date=` | Trips per status for the day and for each route, routes with the most ghosts first |
 | `GET /api/vehicles/live` | Every bus in the newest feed as GeoJSON, with its route and its trip's status |
 
-Every parameter is optional. Times are UTC; without a `date`, "today" means today in Ottawa. A bad `status` or `date` gets a 400.
+Every parameter is optional. Times are UTC; without a `date`, "today" means today in Ottawa. A bad `status` or `date` gets a 400. Responses over 2 kB are gzipped (`server.compression.enabled`).
+
+### 8. Open the map
+
+Open **`http://localhost:8080/`** in a browser while the app runs. The page refreshes itself every 30 seconds:
+
+| Part of the page | What it shows |
+| --- | --- |
+| Banner under the title | Green: "Live. Feeds healthy since …". Amber: a feed is unhealthy, so no new ghost or vanished verdicts. Red, with every bus greyed: the positions are over 3 minutes old, or the app can't be reached |
+| Bus dots and legend | Blue: running a planned trip. Pale blue: trip already finished, bus still reporting it. White with a red ring: on a trip marked cancelled. Grey: a trip that isn't in today's schedule. Click a bus for its route, trip, status and last report |
+| "Today so far" | Trips planned, ghosts, vanished and announced cancellations for the day, and the 10 routes with the most problems; click a route to filter the lists below (click again for all routes) |
+| "Trips that didn't run as planned" | Ghosts, vanished trips, "late, not seen yet" (may still come) and "not judged" (ended unseen while the app wasn't watching the whole time, e.g. before it started) |
+
+The map tiles come from [OpenStreetMap](https://www.openstreetmap.org/copyright) under its [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) (normal interactive viewing only, with the attribution shown).
 
 ### Optional: rerun the JPA benchmark
 
@@ -151,14 +168,14 @@ The JPA comparison for `stop_times` runs only with the `jpa-benchmark` profile. 
 
 In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration, and clear it afterwards. The profile turns off the web server, Docker Compose support and all scheduled jobs, so start the database first (step 1).
 
-### 8. Run the tests
+### 9. Run the tests
 
 ```bash
 ./mvnw test          # macOS / Linux
 .\mvnw test          # Windows (PowerShell; .\mvnw.cmd test also works)
 ```
 
-245 tests: unit tests for the CSV reader, GTFS times, the calendar rules (checked against a slice of the real OC Transpo calendar), the conversion of schedule times to real moments (including both daylight-saving change days), the live-feed decoder (on a real snapshot of both OC Transpo feeds in `src/test/resources/gtfsrt/`), the feed-health rules, the trip status rules (one test per worked example in `docs/STATE_ENGINE.md`) and the API's JSON shaping (counts per route, GeoJSON); controller tests for every endpoint with `@WebMvcTest` (web layer only, no database); and integration tests in a throwaway PostgreSQL + PostGIS container started by Testcontainers (so Docker must be running) that import a tiny fake feed (`src/test/resources/gtfs/tiny/`), plan its trips, switch a day to a newer schedule, save polls, copy sightings, run the status runner end to end and run the API's queries. The tests switch every scheduled job off. GitHub Actions (`.github/workflows/ci.yml`) runs the same tests on every push and pull request; no test calls OC Transpo or needs the API key. JaCoCo measures coverage on every run (report in `target/site/jacoco/index.html`, and as the `coverage-report` artifact of each CI run); the last measured report (Dec 4, 2026, 155 tests) showed 83% of instructions and 79% of branches. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
+248 tests: unit tests for the CSV reader, GTFS times, the calendar rules (checked against a slice of the real OC Transpo calendar), the conversion of schedule times to real moments (including both daylight-saving change days), the live-feed decoder (on a real snapshot of both OC Transpo feeds in `src/test/resources/gtfsrt/`), the feed-health rules, the trip status rules (one test per worked example in `docs/STATE_ENGINE.md`) and the API's JSON shaping (counts per route, GeoJSON); controller tests for every endpoint with `@WebMvcTest` (web layer only, no database), plus a check that the map page is served with its tile attribution and "not affiliated" note; and integration tests in a throwaway PostgreSQL + PostGIS container started by Testcontainers (so Docker must be running) that import a tiny fake feed (`src/test/resources/gtfs/tiny/`), plan its trips, switch a day to a newer schedule, save polls, copy sightings, run the status runner end to end and run the API's queries. The map's JavaScript has no automated tests; every number it shows was checked against SQL on live data ([`docs/API.md`](docs/API.md)). The tests switch every scheduled job off. GitHub Actions (`.github/workflows/ci.yml`) runs the same tests on every push and pull request; no test calls OC Transpo or needs the API key. JaCoCo measures coverage on every run (report in `target/site/jacoco/index.html`, and as the `coverage-report` artifact of each CI run); the last measured report (Dec 4, 2026, 155 tests) showed 83% of instructions and 79% of branches. If the terminal says `JAVA_HOME environment variable is not defined correctly`, point it at your JDK first (PowerShell: `$env:JAVA_HOME = "C:\path\to\jdk-25"`), or run the tests from IntelliJ.
 
 ### Useful commands
 
@@ -190,9 +207,14 @@ In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration
 | Many tests error with `ApplicationContext failure threshold (1) exceeded` | Spring couldn't start the app for the tests (often a missing, duplicated or mis-indented setting in `application.yaml`); this line only repeats the first failure | Find the one test that says `Failed to load ApplicationContext` and read its last `Caused by:`. PowerShell: `Select-String -Path target\surefire-reports\<TestClass>.txt -Pattern "Caused by"` |
 | `Could not bind properties to 'TripStatusLimits'` … `NullPointerException: gracePeriod` | A `ghostbus.engine` setting is missing, misspelled, or nested at the wrong level in `application.yaml` | `engine:` must sit directly under `ghostbus:` (same column as `gtfs:` and `planner:`) |
 | `found duplicate key` at startup | A block was pasted into `application.yaml` a second time | Add new lines into the existing block instead |
+| A setting in `application.yaml` has no effect, and there's no error | The block is indented under another one (e.g. `server:` under `ghostbus:` becomes `ghostbus.server.compression`, which nothing reads) | Top-level blocks (`spring:`, `management:`, `ghostbus:`, `server:`) start at the very left of the line; restart the app after the change |
 | `bad SQL grammar` … `The column name ... was not found in this ResultSet` | A row mapper asked for a column the query doesn't select (or used the Java field name instead of the SQL column name) | Add the column to the `SELECT`, or use the column name from it |
 | `Can't infer the SQL type to use for an instance of java.time.Instant` | An `Instant` was passed straight to `JdbcTemplate` | Pass `instant.atOffset(ZoneOffset.UTC)` instead |
 | An API call answers `400 Bad Request` | A `status` that isn't one of the eight names (they're capitals: `GHOST`), or a `date` not written `2026-12-05` | Fix the parameter; see [`docs/API.md`](docs/API.md) |
+| The map page shows the title but no map, or no tiles | Leaflet couldn't load from the CDN (no internet, or its `integrity` hash was changed), or the map box has no height | Browser F12 → Console: an `integrity` error means the hash in `index.html` doesn't match the file |
+| The map's banner is red: "Can't reach the app" | The app stopped or is restarting | Start it; the page recovers by itself within 30 s |
+| The map's banner is red: "Bus positions are N min old" | No new vehicle feed for over 3 minutes: the poller is off (`ghostbus.realtime.enabled=false`), the API key is missing, or OC Transpo's feed stopped | Check the log for poll errors (e.g. `HTTP 401`) |
+| A change to `index.html`, `map.css` or `map.js` doesn't show | The running app or the browser still has the old file | Rebuild (IntelliJ Ctrl+F9) and reload with Ctrl+F5 |
 | IntelliJ shows `Unable to resolve table` / a red column in SQL strings | IntelliJ doesn't know which schema the SQL belongs to, or its copy of the table structure is older than the latest migration | Alt+Enter → Choose schema → `ghostbus` / `public`; then Database window → Refresh (Ctrl+F5). It doesn't affect the build |
 | `Package statement is not allowed in compact source files` | Some fields or methods ended up outside the `class { ... }` block, so Java 25 reads the file as a "compact source file" | Wrap everything in the class; don't remove the `package` line |
 | `'PT6Ho' is not a valid ISO-8601 duration` (or similar) at startup | A typo in a duration setting in `application.yaml` | Durations look like `PT30S`, `PT15M`, `PT6H` |
@@ -263,11 +285,15 @@ src/main/java/com/hirokombe/ghostbus/
   benchmark/                  JPA loading benchmark, runs only with the jpa-benchmark profile
 src/main/protobuf/
   gtfs-realtime.proto         Official GTFS-Realtime schema; Java classes are generated from it on every build
-src/test/resources/gtfs/tiny/  A nine-file fake GTFS feed for the integration tests
-src/test/resources/gtfsrt/     One real snapshot of both live feeds (Dec 4, 2026) for the decoder tests
 src/main/resources/
+  static/                     The live map, served at http://localhost:8080/
+    index.html                  Page layout: header and note, feed banner, map, side panel (Leaflet from a CDN)
+    map.css                     Layout, banner colours, legend, route table, trip lists
+    map.js                      Refreshes every 30 s: bus dots and legend, feed banner, day summary, route table, trip lists
   db/migration/               Flyway migrations (V1 schedule, V2 tracking, V3 indexes, V4 stop progress, V5–V6 runner indexes)
   application.yaml
+src/test/resources/gtfs/tiny/  A nine-file fake GTFS feed for the integration tests
+src/test/resources/gtfsrt/     One real snapshot of both live feeds (Dec 4, 2026) for the decoder tests
 http/
   ghostbus-api.http           Ready-made requests for every endpoint (IntelliJ HTTP client)
 docs/
@@ -275,8 +301,9 @@ docs/
   NOTES.md                    Findings from the real OC Transpo data, and performance measurements
   STATE_ENGINE.md             Trip status rules (diagram, rules in order, 23 worked examples) and the mid-day schedule change rule
   TRACKING.md                 How the rules run on live data, what the first runs found (real ghosts, false alarms), limitations
-  API.md                      The REST API: endpoints with real responses, what the map has to handle, design decisions
+  API.md                      The REST API and the live map: real responses, what the map shows and why, sizes, design decisions
   MILESTONES.md               Project plan
+  images/map.png              Screenshot of the live map
 compose.yaml                  PostgreSQL + PostGIS for local development
 ```
 
@@ -301,14 +328,16 @@ Details and trade-offs are in [`docs/DATABASE.md`](docs/DATABASE.md), [`docs/STA
 - **Every rule change came from checking real accusations.** On live data each `GHOST` and `VANISHED` was checked by hand with SQL (the bus's next trip, its distance from the final stop, other buses on the route). That led to planning buses only (the live feeds have no trains), the first-sighting rule, the "bus moved on" rule, a 3-stop "near the end" setting, matching added trips to the planned trips they replace, and keeping verdicts after an outage; each came with a worked example and a test. See [`docs/TRACKING.md`](docs/TRACKING.md).
 - **Runs every 30 s, safe to repeat and measured.** The runner re-reads a few minutes of overlap each time (and 12 hours after a restart) with statements that only ever move a value forward, so a late or failed run loses nothing. Two indexes chosen from measurements keep a run at 45–57 ms for ~8,700 trips.
 - **An API shaped for its reader and tested in layers.** Each endpoint returns its own response records (never database rows), "today" is Ottawa's date from an injected `Clock` (so a test at 9:30 p.m. Saturday, already Sunday in UTC, proves it), optional filters share one SQL statement, and live buses are GeoJSON that Leaflet draws as is (longitude first, checked by a test). Controllers are tested without a database (`@WebMvcTest`), queries with Testcontainers, and the JSON shaping with plain unit tests.
+- **A map that never claims more than it knows.** Trips the app didn't watch from start to end are shown as "not judged", not "missing": on Sunday, Dec 6 that was 1,437 trips against 2 really late ones. When the bus positions are more than 3 minutes old, or the app can't be reached, the banner turns red and every bus turns grey; the age and "now" come from the server, so a wrong PC clock can't change what the map says. Every number on the page was checked against SQL on live data.
+- **Measured before optimising the map's traffic.** The map downloads the full list of missing trips every 30 seconds: 420 kB for 1,439 trips. One setting (gzip for responses over 2 kB) brought a whole refresh from about 490 kB to about 36 kB, without a new endpoint or a slower refresh.
 
 ## What it found
 
-From [`docs/TRACKING.md`](docs/TRACKING.md); first two days on live data (Dec 4–5, 2026).
+From [`docs/TRACKING.md`](docs/TRACKING.md); first days on live data (Dec 4–6, 2026).
 
 - **Route 41, Friday 11:05 p.m. to St-Laurent:** never in either live feed (not even as cancelled), and no bus covered it under another trip ID; riders waited an hour between buses.
 - **One vehicle's schedule from 3:52 p.m. on Saturday (block `25-07`):** none of its trips was seen: four on route 39 (3:52–5:32 p.m.), two on route 38 (5:55 and 6:30 p.m.) and the evening's route 25 trips. Route 39 buses toward Place d'Orléans came every 60 minutes instead of 30.
-- **Known false alarms:** twice on Saturday a bus ran a trip while reporting another trip's ID (route 53 at 1:05 p.m.; route 6 at 7:16 p.m., where bus 6621 kept its 6:02 p.m. trip's ID until 8:12 p.m., the exact end of the trip it was really running). Both are documented as limitations, with an idea for detecting them.
+- **Known false alarms:** twice on Saturday a bus ran a trip while reporting another trip's ID (route 53 at 1:05 p.m.; route 6 at 7:16 p.m., where bus 6621 kept its 6:02 p.m. trip's ID until 8:12 p.m., the exact end of the trip it was really running). On Sunday the map's "late" list showed a third case: route 10's 1:40 p.m. trip was run under a new trip ID that the app didn't connect to it, because two route 10 trips leave at 1:40 p.m. All three are documented as limitations, with ideas for fixing them.
 
 ## Measured so far
 
@@ -336,6 +365,9 @@ From [`docs/NOTES.md`](docs/NOTES.md), [`docs/TRACKING.md`](docs/TRACKING.md) an
 | API: one route's trips with a status (`/api/trips?date=…&route=39&status=MISSING`) | 59 trips (17 kB) | 13 ms |
 | API: a whole day's counts per route (`/api/stats`, Saturday / Friday) | 72 / 167 routes | 70 ms / 14 ms |
 | API: every live bus as GeoJSON (`/api/vehicles/live`, Saturday 10:29 p.m.) | 167 buses (47 kB) | 78 ms |
+| Map: the day's missing trips, every 30 s (`/api/trips?status=MISSING`, Sunday 2:20 p.m.) | 1,439 trips | 420 kB as plain JSON → **25 kB** gzipped |
+| Map: every live bus (`/api/vehicles/live`, Sunday 2:28 p.m.) | about 240 buses | 67 kB → **9.5 kB** gzipped |
+| Map: one whole refresh (the 5 requests before the route table was added) | – | about 490 kB → **about 36 kB** |
 | Clear the old schedule first with `DELETE` (all tables full) | 3,856,963 | 247 s (243 s of it in one table) |
 | Clear it with one `TRUNCATE` instead | 3,856,963 | 0.02 s |
 
@@ -353,10 +385,11 @@ Wrapping the load in one transaction made row-by-row inserts about 16 times fast
 - [x] CI: GitHub Actions runs all tests on every push (Testcontainers included; no API key needed), with a JaCoCo coverage report and a status badge
 - [x] Realtime poller: both feeds polled every 30 seconds and saved, every attempt logged, feed health worked out from the poll log; 199/199 successful polls per feed in a 1 h 42 min run, 99.0% of live trips matched to the plan
 - [x] Trip status runner: the rules applied to every unfinished trip every 30 seconds on live data, tuned with real accusations checked by hand; first real ghost buses found ([`docs/TRACKING.md`](docs/TRACKING.md))
-- [x] REST API: feed health, trips by route and status, counts per route, live buses as GeoJSON ([`docs/API.md`](docs/API.md)); 245 automated tests
-- [ ] Live map
+- [x] REST API: feed health, trips by route and status, counts per route, live buses as GeoJSON ([`docs/API.md`](docs/API.md))
+- [x] Live map: buses coloured by trip status, feed-health banner, counts per route, ghost / vanished / late / not-judged trips with a route filter; 248 automated tests
+- [ ] Match added trips when two planned trips share a route and start time (route 10, Dec 6)
 - [ ] Deployment (with retention of old observations)
 
 ## Data and attribution
 
-Schedule and realtime data: [OC Transpo open data](https://www.octranspo.com/en/plan-your-trip/travel-tools/developers), used under OC Transpo's developer terms. This project isn't affiliated with or endorsed by OC Transpo or the City of Ottawa.
+Schedule and realtime data: [OC Transpo open data](https://www.octranspo.com/en/plan-your-trip/travel-tools/developers), used under OC Transpo's developer terms. Map tiles and map data: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. This project isn't affiliated with or endorsed by OC Transpo or the City of Ottawa.

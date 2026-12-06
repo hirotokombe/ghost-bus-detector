@@ -20,7 +20,7 @@ class MapPageTest {
                 .hasStatusOk()
                 .hasContentTypeCompatibleWith(MediaType.TEXT_HTML)
                 .bodyText()
-                .contains("not affiliated with OC Transpo",
+                .contains("Not affiliated with OC Transpo",
                         "leaflet@1.9.4/dist/leaflet.js",
                         "map.js");
     }

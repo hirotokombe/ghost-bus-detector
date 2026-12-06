@@ -1,5 +1,8 @@
 // Every bus on Dec 5 was inside this box: [south, west], [north, east]
 const OTTAWA = [[45.25, -75.93], [45.48, -75.45]];
+const REFRESH_MS = 30_000;   // the poller saves a new snapshot every 30 s
+const TIME_ZONE = 'America/Toronto';
+const STALE_AFTER_S = 180;   // same 3-minute limit as the feed-health rule
 
 const map = L.map('map');
 map.fitBounds(OTTAWA);
@@ -8,3 +11,181 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
 }).addTo(map);
+
+// How each kind of bus is drawn
+const KINDS = {
+    running:   { label: 'Running a planned trip',         color: '#1f6feb', fill: '#1f6feb', weight: 1 },
+    finished:  { label: 'Trip finished, still reporting', color: '#1f6feb', fill: '#a5c8fa', weight: 1 },
+    cancelled: { label: 'On a trip marked cancelled',     color: '#d1242f', fill: '#ffffff', weight: 3 },
+    unplanned: { label: 'Unplanned trip',                 color: '#57606a', fill: '#8c959f', weight: 1 }
+};
+
+// Extra popup line for statuses that need explaining
+const NOTES = {
+    SCHEDULED: 'Just started reporting; the status catches up within 30 s.',
+    DUE:       'Just started reporting; the status catches up within 30 s.',
+    CANCELLED: 'This trip was announced as cancelled, but this bus is reporting it.',
+    COMPLETED: 'This trip counts as finished; the bus is still reporting it.',
+    NONE:      'No trip with this ID is planned today.'
+};
+
+function kindOf(status) {
+    switch (status) {
+        case 'CANCELLED': return 'cancelled';
+        case 'COMPLETED': return 'finished';
+        case null:
+        case undefined:   return 'unplanned';
+        default:          return 'running';   // TRACKED, or a status one runner pass behind
+    }
+}
+
+function styleOf(kind) {
+    const k = KINDS[kind];
+    return { radius: 6, color: k.color, weight: k.weight, fillColor: k.fill, fillOpacity: 0.9 };
+}
+
+// "1:42:07 p.m." in Ottawa time
+function clock(instant) {
+    return instant ? new Date(instant).toLocaleTimeString('en-CA', { timeZone: TIME_ZONE }) : 'unknown';
+}
+
+// Adds the date when it isn't today in Ottawa: "1:20:05 p.m." or "Dec 5, 10:58:12 p.m."
+function when(instant) {
+    const day = d => d.toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
+    const date = new Date(instant);
+    if (day(date) === day(new Date())) return clock(instant);
+    return `${date.toLocaleDateString('en-CA', { timeZone: TIME_ZONE, month: 'short', day: 'numeric' })}, ${clock(instant)}`;
+}
+
+// Adds one line of plain text (never read as HTML)
+function addLine(parent, text, className) {
+    const line = document.createElement('div');
+    line.textContent = text;
+    if (className) line.className = className;
+    parent.append(line);
+    return line;
+}
+
+function popupFor(p) {
+    const box = document.createElement('div');
+    addLine(box, p.headsign ? `Route ${p.route} to ${p.headsign}` : `Route ${p.route ?? '?'}`, 'popup-title');
+    addLine(box, `Bus ${p.vehicleId}, trip ${p.tripId ?? 'none'}`);
+    addLine(box, `Status: ${p.status ?? 'no planned trip'}`);
+    const speed = p.speedMps == null ? '' : `, ${Math.round(p.speedMps * 3.6)} km/h`;
+    addLine(box, `Reported at ${clock(p.reportedAt)}${speed}`);
+    const note = NOTES[p.status ?? 'NONE'];
+    if (note) addLine(box, note, 'popup-note');
+    return box;
+}
+
+const markers = new Map();   // vehicleId -> its dot on the map
+
+function showBuses(features) {
+    const current = new Set();
+    for (const feature of features) {
+        const p = feature.properties;
+        const position = L.GeoJSON.coordsToLatLng(feature.geometry.coordinates);   // [lon, lat] -> lat/lng
+        const style = styleOf(kindOf(p.status));
+        const marker = markers.get(p.vehicleId);
+        if (marker) {
+            marker.setLatLng(position).setStyle(style).setPopupContent(popupFor(p));
+        } else {
+            markers.set(p.vehicleId, L.circleMarker(position, style).bindPopup(popupFor(p)).addTo(map));
+        }
+        current.add(p.vehicleId);
+    }
+    for (const [vehicleId, marker] of markers) {
+        if (!current.has(vehicleId)) {   // bus no longer in the feed
+            marker.remove();
+            markers.delete(vehicleId);
+        }
+    }
+}
+
+const legend = L.control({ position: 'bottomleft' });
+legend.onAdd = () => L.DomUtil.create('div', 'legend');
+legend.addTo(map);
+
+function showLegend(features, receivedAt) {
+    const counts = { running: 0, finished: 0, cancelled: 0, unplanned: 0 };
+    for (const feature of features) counts[kindOf(feature.properties.status)]++;
+
+    const box = legend.getContainer();
+    box.replaceChildren();
+    addLine(box, `${features.length} buses at ${clock(receivedAt)}`, 'legend-title');
+    for (const [kind, k] of Object.entries(KINDS)) {
+        const row = addLine(box, `${k.label}: ${counts[kind]}`);
+        const dot = document.createElement('span');
+        dot.className = 'dot';
+        dot.style.backgroundColor = k.fill;
+        dot.style.border = `${k.weight}px solid ${k.color}`;
+        row.prepend(dot);
+    }
+}
+
+const banner = document.getElementById('feed-banner');
+let shownSnapshot = null;   // receivedAt of the buses now on the map
+
+// level: 'ok', 'warning' or 'problem' (one CSS class each)
+function setBanner(level, text) {
+    banner.className = level;
+    banner.textContent = text;
+}
+
+// One class on the map greys out every bus dot at once
+function setStale(stale) {
+    map.getContainer().classList.toggle('stale', stale);
+}
+
+function showFeedState(health) {
+    const vehicles = health.vehiclePositions;   // null if never downloaded
+    if (vehicles == null) {
+        setStale(true);
+        setBanner('problem', 'No bus positions have been downloaded yet.');
+    } else if (vehicles.ageSeconds > STALE_AFTER_S) {
+        setStale(true);
+        setBanner('problem', `Bus positions are ${Math.round(vehicles.ageSeconds / 60)} min old `
+            + `(from ${when(vehicles.builtAt)}). Grey dots show where the buses were then.`);
+    } else if (!health.healthy) {
+        setStale(false);
+        setBanner('warning', 'The live feed has a problem: no new ghost or vanished verdicts until it is healthy again.');
+    } else {
+        setStale(false);
+        setBanner('ok', `Live. Feeds healthy since ${when(health.healthySince)}; `
+            + 'only trips starting after that can newly become ghosts.');
+    }
+}
+
+function showUnreachable() {
+    setStale(true);
+    setBanner('problem', shownSnapshot
+        ? `Can't reach the app. Grey dots show the buses at ${when(shownSnapshot)}`
+        : "Can't reach the app.");
+}
+
+async function getJson(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+    return response.json();
+}
+
+async function refresh() {
+    try {
+        const [buses, health] = await Promise.all([getJson('/api/vehicles/live'), getJson('/api/feed/health')]);
+        showBuses(buses.features);
+        showLegend(buses.features, buses.receivedAt);
+        shownSnapshot = buses.receivedAt;
+        showFeedState(health);
+    } catch (error) {
+        console.warn('Could not refresh; keeping the last positions.', error);
+        showUnreachable();
+    }
+}
+
+// Waits 30 s after each refresh finishes (fixed delay), so a slow answer never overlaps the next
+async function refreshForever() {
+    await refresh();
+    setTimeout(refreshForever, REFRESH_MS);
+}
+
+refreshForever();

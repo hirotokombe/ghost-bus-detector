@@ -1,3 +1,15 @@
 ### Feed health
 GET http://localhost:8080/api/feed/health
 Accept: application/json
+
+### Today's ghosts
+GET http://localhost:8080/api/trips?status=GHOST
+
+### Route 39 on Saturday, still missing
+GET http://localhost:8080/api/trips?date=2026-12-05&route=39&status=MISSING
+
+### Bad status: 400
+GET http://localhost:8080/api/trips?status=BANANA
+
+### Bad date: 400
+GET http://localhost:8080/api/trips?date=05/12/2026

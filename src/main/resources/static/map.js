@@ -204,7 +204,60 @@ function showTrips() {
     }
 }
 
-routeFilter.addEventListener('change', showTrips);
+// Route table: today's ghost, vanished and cancelled trips per route, from /api/stats
+const TOP_ROUTES = 10;
+let lastStats = null;
+
+function problemCount(r) {
+    return r.counts.GHOST + r.counts.VANISHED + r.counts.CANCELLED;
+}
+
+function showDaySummary(stats) {
+    const t = stats.totals;
+    const planned = Object.values(t).reduce((sum, n) => sum + n, 0);   // every trip has exactly one status
+    document.getElementById('day-summary').textContent =
+        `${planned.toLocaleString('en-CA')} bus trips planned: ${t.GHOST} ghosts, `
+        + `${t.VANISHED} vanished, ${t.CANCELLED} announced cancelled.`;
+}
+
+function showRouteTable(stats) {
+    const rows = stats.routes
+        .filter(r => problemCount(r) > 0)
+        .sort((a, b) => b.counts.GHOST - a.counts.GHOST
+            || b.counts.VANISHED - a.counts.VANISHED
+            || b.counts.CANCELLED - a.counts.CANCELLED);   // stable: ties keep the API's route order
+    const body = document.querySelector('#route-table tbody');
+    body.replaceChildren();
+    for (const r of rows.slice(0, TOP_ROUTES)) {
+        const row = body.insertRow();
+        const values = [r.route, r.counts.GHOST, r.counts.VANISHED, r.counts.CANCELLED, r.trips];
+        values.forEach((value, i) => {
+            const cell = row.insertCell();
+            cell.textContent = value;
+            if ((i === 1 || i === 2) && value > 0) cell.className = 'bad';   // ghost or vanished
+        });
+        if (r.route === routeFilter.value) row.className = 'chosen';
+        row.addEventListener('click', () => chooseRoute(r.route));
+    }
+    document.getElementById('route-table-note').textContent =
+        rows.length === 0 ? 'No ghost, vanished or cancelled trips yet today.'
+            : rows.length > TOP_ROUTES ? `and ${rows.length - TOP_ROUTES} more routes` : '';
+}
+
+// Clicking a route filters the lists; clicking it again shows all routes
+function chooseRoute(route) {
+    const known = [...routeFilter.options].some(option => option.value === route);
+    if (!known) routeFilter.add(new Option(route, route));
+    routeFilter.value = routeFilter.value === route ? '' : route;
+    showRouteChoice();
+}
+
+function showRouteChoice() {
+    showTrips();
+    if (lastStats != null) showRouteTable(lastStats);   // moves the highlight
+}
+
+routeFilter.addEventListener('change', showRouteChoice);
 
 const banner = document.getElementById('feed-banner');
 let shownSnapshot = null;   // receivedAt of the buses now on the map
@@ -254,12 +307,13 @@ async function getJson(url) {
 
 async function refresh() {
     try {
-        const [buses, health, ghosts, vanished, missing] = await Promise.all([
+        const [buses, health, ghosts, vanished, missing, stats] = await Promise.all([
             getJson('/api/vehicles/live'),
             getJson('/api/feed/health'),
             getJson('/api/trips?status=GHOST'),
             getJson('/api/trips?status=VANISHED'),
-            getJson('/api/trips?status=MISSING')
+            getJson('/api/trips?status=MISSING'),
+            getJson('/api/stats')
         ]);
         showBuses(buses.features);
         showLegend(buses.features, buses.receivedAt);
@@ -268,6 +322,9 @@ async function refresh() {
         tripGroups = groupTrips(ghosts.trips, vanished.trips, missing.trips, Date.parse(health.checkedAt));
         fillRouteFilter(tripGroups);
         showTrips();
+        lastStats = stats;
+        showDaySummary(stats);
+        showRouteTable(stats);
     } catch (error) {
         console.warn('Could not refresh; keeping the last positions.', error);
         showUnreachable();

@@ -32,3 +32,13 @@ main { flex: 1; display: flex; min-height: 0; }
 #trip-lists ul { list-style: none; margin: 0; padding: 0; }
 #trip-lists li { padding: 5px 0; border-bottom: 1px solid #eee; }
 .trip-detail { font-size: 0.8rem; color: #555; }
+
+#day-summary { margin: 0 0 8px; font-size: 0.9rem; }
+#route-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+#route-table th, #route-table td { padding: 3px 6px; text-align: right; border-bottom: 1px solid #eee; }
+#route-table th:first-child, #route-table td:first-child { text-align: left; }
+#route-table tbody tr { cursor: pointer; }
+#route-table tbody tr:hover { background: #f0efec; }
+#route-table tr.chosen { background: #e7f1fb; font-weight: 600; }
+#route-table td.bad { color: #d1242f; font-weight: 600; }
+#route-table-note { margin: 4px 0 16px; font-size: 0.8rem; color: #555; }

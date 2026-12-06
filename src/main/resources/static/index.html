@@ -18,7 +18,17 @@
 <main>
     <div id="map"></div>
     <aside id="panel">
-        <h2>Today's trips that didn't run as planned</h2>
+        <h2>Today so far</h2>
+        <p id="day-summary">Loading counts</p>
+        <table id="route-table">
+            <thead>
+            <tr><th>Route</th><th>Ghost</th><th>Vanished</th><th>Cancelled</th><th>Trips</th></tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+        <p id="route-table-note"></p>
+
+        <h2>Trips that didn't run as planned</h2>
         <label>Route
             <select id="route-filter"><option value="">All routes</option></select>
         </label>

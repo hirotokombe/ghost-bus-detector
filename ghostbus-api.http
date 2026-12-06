@@ -19,3 +19,6 @@ GET http://localhost:8080/api/stats
 
 ### Stats for Friday
 GET http://localhost:8080/api/stats?date=2026-12-04
+
+### Live buses (GeoJSON)
+GET http://localhost:8080/api/vehicles/live

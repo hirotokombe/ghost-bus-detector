@@ -37,7 +37,8 @@ public class TripStatusRules {
         if (now.isBefore(trip.scheduledEnd())) {
             return TripStatus.MISSING;
         }
-        if (feed.isHealthySince(trip.scheduledStart())) {
+        // A ghost found while the feed was watched stays a ghost after a later outage
+        if (trip.currentStatus() == TripStatus.GHOST || feed.isHealthySince(trip.scheduledStart())) {
             return TripStatus.GHOST;
         }
         return TripStatus.MISSING;
@@ -57,8 +58,8 @@ public class TripStatusRules {
         if (busMovedOn(trip)) {   // the same bus was soon on another trip, so it finished this one
             return TripStatus.COMPLETED;
         }
-        // Watched the whole trip without a break, so the stop number isn't from before an outage
-        if (feed.isHealthySince(trip.firstSeenAt())) {
+        // A disappearance found while the feed was watched stays one after a later outage
+        if (trip.currentStatus() == TripStatus.VANISHED || feed.isHealthySince(trip.firstSeenAt())) {
             return TripStatus.VANISHED;
         }
         return TripStatus.TRACKED;

@@ -178,4 +178,20 @@ class TripStatusRulesTest {
         TripFacts trip = new TripFacts(TripStatus.SCHEDULED, START, END, 40, null, null, null, true);
         assertEquals(TripStatus.CANCELLED, RULES.decide(trip, HEALTHY, est("2026-11-30T01:05")));
     }
+
+    // VERDICTS SURVIVE A LATER OUTAGE
+    @Test
+    void ghostStaysAGhostAfterALaterOutage() {   // example 22
+        TripFacts trip = new TripFacts(TripStatus.GHOST, START, END, 40, null, null, null, false);
+        FeedHealth healthySince130 = new FeedHealth(est("2026-11-30T01:30"));   // outage after the 1:03 end
+        assertEquals(TripStatus.GHOST, RULES.decide(trip, healthySince130, est("2026-11-30T01:35")));
+    }
+
+    @Test
+    void vanishedStaysVanishedAfterALaterOutage() {   // example 23
+        TripFacts trip = new TripFacts(TripStatus.VANISHED, START, END, 40,
+                est("2026-11-30T00:05"), est("2026-11-30T00:40"), 20, false);
+        FeedHealth healthySince100 = new FeedHealth(est("2026-11-30T01:00"));   // outage after the 12:56 verdict
+        assertEquals(TripStatus.VANISHED, RULES.decide(trip, healthySince100, est("2026-11-30T01:05")));
+    }
 }

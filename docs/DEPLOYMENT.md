@@ -5,9 +5,9 @@ The app only gives useful verdicts while it runs without gaps. On Sun Dec 6 it w
 | Step | What | Status |
 | --- | --- | --- |
 | 10a | Retention: delete raw feed rows older than 7 days every night | **Done** (Dec 6) |
-| 10b | `Dockerfile` for the app; measure its memory | Next |
-| 10c | Production Compose file (app + database), secrets from a host `.env` | |
-| 10d | Server: host, Docker, firewall, HTTPS | |
+| 10b | `Dockerfile` for the app; measure its memory | **Done** (Dec 6) |
+| 10c | Production Compose file (app + database), secrets from a host `.env` | **Done** (Dec 6) |
+| 10d | Server: host, Docker, firewall, HTTPS | **Done** (Dec 7): **https://34-130-235-198.sslip.io** on Google Cloud |
 | 10e | Run for a few days; README with live link and real findings | |
 
 ---
@@ -185,7 +185,97 @@ Delete                                                                      142 
 
 ---
 
-## Interview Q&A: retention
+## 2. The container image (10b)
+
+`Dockerfile` (project root), two stages:
+
+```
+build   eclipse-temurin:25-jdk   mvnw + pom + src → ./mvnw -B -DskipTests package → app.jar   (thrown away)
+final   eclipse-temurin:25-jre   app.jar only, run as user ghostbus (uid 10001)                 (shipped)
+```
+
+- `sed -i 's/\r$//' mvnw`: a Windows checkout can give the wrapper Windows line endings, which Linux can't run.
+- `RUN --mount=type=cache,target=/root/.m2`: Maven's downloads are kept between builds but never put in the image.
+- Tests are skipped in the image build because they need Docker (Testcontainers); CI runs them.
+- `.dockerignore` keeps `.env`, `target`, `.git`, `.idea`, `data`, `docs` and `http` out of the build context (750 kB sent).
+
+**Measured (Dec 6):**
+
+| | Result |
+| --- | --- |
+| First build | 86 s (Maven 51.6 s) |
+| Rebuild, nothing changed | 2 s (every step `CACHED`) |
+| Image | 171 MB compressed (content size); 589 MB disk usage |
+| Memory, app running about 3 min | **385 MiB** (`docker stats`) |
+
+- Inside a container `localhost` is the container itself, so the database address comes from an environment variable (`SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/…`). Environment variables override `application.yaml`.
+- The API key is passed at run time (`-e OCTRANSPO_API_KEY` copies it from the host); it is not in the image (`docker image inspect … --format "{{.Config.Env}}"`).
+- Spring Boot's Docker Compose support isn't in the packaged jar (no "Using Docker Compose file" line).
+
+## 3. App and database together (10c)
+
+`compose.prod.yaml` starts PostGIS and the app with one command: `docker compose -f compose.prod.yaml up -d --build`.
+
+| Setting | Why |
+| --- | --- |
+| `restart: unless-stopped` (both) | Docker restarts them after a crash or a reboot |
+| `${DB_PASSWORD:?…}`, `${OCTRANSPO_API_KEY:?…}` | Compose refuses to start without them: no weak defaults on a server |
+| `healthcheck` (`pg_isready`) + `depends_on: condition: service_healthy` | The app waits until Postgres accepts connections |
+| No `ports` on `db` | The database can't be reached from outside |
+| `mem_limit: 1g` + `-XX:MaxRAMPercentage=75` | Java may use up to 768 MB, room above the 385 MiB measured |
+| `name: ghostbus-prod` | Its own network and volume, separate from the dev database |
+
+- Secrets live in a git-ignored `.env` next to the file.
+- **First start on an empty database (Dec 6, 10:36 p.m.):** database healthy after 11 s, 6 migrations, schedule import 38.5 s (3,490,913 stop times). The planner's first run (30 s after startup) came before the import finished, so the first plan only appears at its next run 15 minutes later. That only happens on a brand-new database.
+
+## 4. Server (10d)
+
+### 4.1 First try: Azure for Students (blocked by quota)
+
+Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, renewed yearly only while a student). Creating a VM failed:
+
+| Size | Family quota (Canada Central) | Offered to the subscription? |
+| --- | --- | --- |
+| B1ms, B2als_v2, B2ls_v2 (B series) | 4 / 10 / 10 | No (`NotAvailableForSubscription`) |
+| DS1_v2, D2s_v3 | 4 | No |
+| D2als_v7 (2 vCPU, 4 GiB, US$65.41/month) | **0** | Yes |
+
+- Canada East and East US 2 gave the same result. The total regional limit is 6 vCPUs.
+- The automatic quota request for 2 vCPUs of `StandardDalsv7Family` in Canada Central was rejected (Dec 6, 11:07 p.m.), and a support request isn't possible: "Your subscription isn't eligible for a quota increase" unless it is upgraded to Pay-As-You-Go.
+- **Conclusion: Azure for Students can't run a VM for this account.** Options: a small VPS (DigitalOcean 2 GB in Toronto, $12/month after its free credit), or Azure managed services paid from the credit (App Service or Container Apps plus Azure Database for PostgreSQL).
+
+### 4.2 Google Cloud free trial (live since Dec 7, 2026)
+
+- **Why:** the free trial gives US$300 (shown as $427 in the account's currency) for 90 days, and Google doesn't charge when it ends: the VM is stopped unless the account is upgraded by hand. Data can be recovered for 30 days after that. A card is needed only to verify identity.
+- **Trial ends March 8, 2027.** Before then: record a demo, export a `pg_dump`, then let it stop or move to a small VPS.
+
+| Setting | Value |
+| --- | --- |
+| VM | `ghostbus-vm`, **e2-medium** (2 shared vCPU, 4 GB), zone `northamerica-northeast2-b` (Toronto), about $29/month from the credit |
+| Disk | 20 GB balanced persistent disk, Ubuntu 24.04 LTS (x86-64) |
+| IP | **34.130.235.198**, promoted to static (`ghostbus-ip`) |
+| Firewall | HTTP and HTTPS allowed (network tags `http-server`, `https-server`); SSH through Google's SSH-in-browser |
+| Docker | 29.10.1, Compose v5.8.1 (`curl -fsSL https://get.docker.com \| sudo sh`, user added to group `docker`) |
+| Address | **https://34-130-235-198.sslip.io** (sslip.io turns the name into the IP; no domain to buy) |
+
+**HTTPS:** a third Compose service, `caddy:2`, listens on 80/443 and forwards to `app:8080` (`Caddyfile`: `{$SITE_ADDRESS} { reverse_proxy app:8080 }`). Caddy got a Let's Encrypt certificate by itself in about 3 s (TLS-ALPN challenge checked from 7 places). The app's port is now published only as `127.0.0.1:8080`, so the only public way in is through Caddy.
+
+**Deploying:** the server clones the public repo; `.env` (`DB_PASSWORD` from `openssl rand -base64 24`, `OCTRANSPO_API_KEY`, `SITE_ADDRESS`) is created by hand with `chmod 600`. Update: `git pull && docker compose -f compose.prod.yaml up -d --build`.
+
+**First start on the server (Dec 7):**
+
+| | Laptop (Dec 6) | Server |
+| --- | --- | --- |
+| Image build | 86 s | 60 s (`Built 59.7s`) |
+| Schedule import (3,490,913 stop times) | 38.5 s | **117 s** (stop times 97 s): shared CPU and network disk |
+| First poll | | 12:09:27 p.m.: 317 vehicles, 564 trips |
+| Map | | 12:19 p.m.: 317 buses, green, 7,438 bus trips planned (Monday), 28 announced cancelled |
+
+- The app restarted when Caddy was added (port change), and "healthy since" stayed at 12:09:27 p.m. because the gap was under 3 minutes. The restart also ran the planner with the schedule already loaded, so trips appeared at once.
+
+---
+
+## Interview Q&A
 
 **Why delete old observations at all?**
 About 2.2M raw rows arrive on a weekday (about 280 MB), and after 12 hours no code reads them: the runner catches up at most 12 hours after a restart, and the map only reads the newest poll. The verdicts in `trip_statuses` are the real history, at about 2.4 MB a day, and those are kept. Keeping 7 days of raw rows leaves time to re-check a finding by hand and caps them at about 1.7 GB.
@@ -207,3 +297,15 @@ Not directly. Postgres marks deleted rows dead, autovacuum later makes their spa
 
 **How did you size the server?**
 From measurements, not guesses: bytes per row from `pg_total_relation_size` (123 and 155), rows per saved poll per day from the data, and the fact that vehicles are only saved on about half the polls. That gives under 5 GB in the first year, so disk isn't the constraint; memory is measured separately once the app runs in a container.
+
+**Why a two-stage Dockerfile?**
+Compiling needs the JDK, Maven, every library and `protoc`; running needs only a Java runtime and the jar. The first stage builds the jar and is thrown away; the final image is the JRE plus the jar, run as an ordinary user. It's smaller (171 MB compressed) and has no source code or build tools in it.
+
+**How does the same image run on a laptop and a server?**
+Everything that differs comes from environment variables, which override `application.yaml`: the database address (`db:5432` inside Compose, `localhost:15432` from IntelliJ), the database password and the API key. The image itself never contains a secret; `.dockerignore` keeps `.env` out of the build, and Compose refuses to start if a secret is missing.
+
+**How did you choose the server size?**
+From measurements: the app used 385 MiB in a container, so it gets a 1 GB limit with 75% for the Java heap, plus Postgres; disk is under 5 GB in the first year with 7-day retention. That pointed to a 2 GB server. Azure for Students then turned out to offer only sizes with zero quota, which is its own lesson: check quotas before planning around a cloud's free tier. It runs on a Google Cloud e2-medium (4 GB) on the free trial instead.
+
+**How is HTTPS set up?**
+Caddy runs as a third container in front of the app on ports 80 and 443 and gets and renews a Let's Encrypt certificate by itself. The app's own port is bound to the server's loopback address only, so the internet can reach it only through Caddy. The address uses sslip.io, a free DNS name that resolves to the server's IP, so no domain had to be bought.

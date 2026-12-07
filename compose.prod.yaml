@@ -1,0 +1,36 @@
+# Production: the app and its database. Start: docker compose -f compose.prod.yaml up -d --build
+name: ghostbus-prod
+
+services:
+  db:
+    image: postgis/postgis:17-3.7
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ghostbus
+      POSTGRES_USER: ghostbus
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ghostbus -d ghostbus"]
+      interval: 10s
+      retries: 5
+    # no ports: only the app can reach the database
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/ghostbus?reWriteBatchedInserts=true
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      OCTRANSPO_API_KEY: ${OCTRANSPO_API_KEY:?set OCTRANSPO_API_KEY}
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
+    mem_limit: 1g
+    ports:
+      - "8080:8080"
+
+volumes:
+  db_data:

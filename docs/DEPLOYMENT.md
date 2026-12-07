@@ -1,0 +1,209 @@
+# Deployment: running the detector 24/7
+
+The app only gives useful verdicts while it runs without gaps. On Sun Dec 6 it was off from 12:13 a.m. to 1:34 p.m., so 1,437 trips could not be judged. This document covers moving it off a laptop onto a server that stays on: how old data is kept in check, the container image, the server, and what was measured on the way.
+
+| Step | What | Status |
+| --- | --- | --- |
+| 10a | Retention: delete raw feed rows older than 7 days every night | **Done** (Dec 6) |
+| 10b | `Dockerfile` for the app; measure its memory | Next |
+| 10c | Production Compose file (app + database), secrets from a host `.env` | |
+| 10d | Server: host, Docker, firewall, HTTPS | |
+| 10e | Run for a few days; README with live link and real findings | |
+
+---
+
+## 1. Retention of raw observations (10a)
+
+### 1.1 Why
+
+- The two raw feed tables grow every 30 seconds and nothing read them after 12 hours. On a server with a small disk, they would eventually fill it.
+- Only these two tables are trimmed. The project's actual history is small and kept forever.
+
+| Table | One row = | Kept | Who reads it |
+| --- | --- | --- | --- |
+| `vehicle_observations` | one bus in one saved poll | **7 days** | runner (rows since its last run, at most 12 h back after a restart), live map (newest poll only) |
+| `trip_update_observations` | one trip in one saved poll | **7 days** | runner (cancellations, added trips, next stops) |
+| `trip_statuses` | one verdict per trip per service day | forever | API, map |
+| `feed_polls` | one fetch attempt | forever | feed health, outage history |
+
+- Why 7 days: long enough to re-check a finding by hand (like route 10 on Dec 6) and still small on disk (section 1.4). It must stay well over the runner's 12-hour catch-up.
+
+### 1.2 How it works
+
+**One batch (`ObservationRepository`).** Postgres has no `DELETE … LIMIT`, so the statement first picks up to N ids of old rows, then deletes those ids:
+
+```sql
+DELETE FROM trip_update_observations
+WHERE id IN (SELECT id
+             FROM trip_update_observations
+             WHERE received_at < ?
+             LIMIT ?)
+```
+
+- `deleteOldVehicles(cutoff, batchSize)` / `deleteOldTripUpdates(cutoff, batchSize)` return how many rows they deleted.
+- `<`, not `<=`: a row received exactly at the cutoff is kept.
+- The `received_at` indexes from V3 serve the subquery (planned for this in Milestone 2).
+
+**The loop (`ObservationRetention.deleteOlderThan(cutoff, batchSize)`).** Deletes one batch at a time and stops when a batch comes back short (fewer than `batchSize`, including 0). Returns `DeletedRows(vehicles, tripUpdates)` and logs one line.
+
+- **No `@Transactional` on purpose.** Each `jdbcTemplate.update` commits on its own, so every batch is a short transaction. With one transaction around the loop it would be one giant delete again.
+- `batchSize < 1` is rejected: with `LIMIT 0` every batch deletes 0 and the loop would never end.
+
+**The schedule (`ObservationRetentionJob`).** `@Scheduled(cron = "${ghostbus.retention.cron}", zone = "${ghostbus.time-zone}")`, cutoff = `clock.instant().minus(keep)` from the `Clock` bean.
+
+- Refuses at startup to keep less than 1 day, so a typo such as `PT7H` stops the app instead of deleting almost everything.
+
+```yaml
+ghostbus:
+  retention:
+    enabled: true
+    keep: P7D               # at least 1 day: the runner reads back 12 h
+    batch-size: 50000
+    cron: "0 30 3 * * *"    # every night at 3:30 a.m. in ghostbus.time-zone
+```
+
+- Spring cron has 6 fields, seconds first.
+- `spring.task.scheduling.pool.size` went from 4 to 5. There are now 5 jobs (schedule check, planner, poller, runner, retention), and each running job holds a thread.
+- The job is off in every `@SpringBootTest` (`ghostbus.retention.enabled=false`) and in the `jpa-benchmark` profile.
+
+**Example: the first night with something to delete, Sat Dec 12, 3:30 a.m.** Cutoff = Dec 5, 3:30 a.m. Ottawa time, so all of Friday Dec 4 goes:
+
+```
+trip_update_observations  149,492 rows → 50,000, 50,000, 49,492   (short → stop)
+vehicle_observations       59,485 rows → 50,000,  9,485           (short → stop)
+```
+
+(149,492 rather than 199,492 because of the hand delete in section 1.6. The job only runs while the app is running at 3:30 a.m., so on a laptop that sleeps it usually doesn't.)
+
+### 1.3 Tests (261 pass, Dec 6)
+
+- `ObservationRepositoryTest` +5: old poll deleted and newer kept, the cutoff row kept, one call deletes at most one batch (328 rows with batch 100 → 100, 100, 100, 28, 0), the same for trip updates, each method touches only its own table.
+- `ObservationRetentionTest` (6): several batches across both tables, rows that divide exactly into batches (328 = 4 × 82, then one empty batch), nothing old → `DeletedRows(0, 0)`, batch size 0 rejected, the job's cutoff is "now − keep" from a fixed `Clock`, and keep under a day is rejected.
+
+### 1.4 Measured: size and growth (Dec 6, 8:33 p.m.)
+
+**Table sizes** (`pg_total_relation_size`, i.e. table + indexes):
+
+| Table | Rows | Table | Indexes | Total | Bytes per row |
+| --- | --- | --- | --- | --- | --- |
+| `trip_update_observations` | 935,326 | 83 MB | 27 MB | **110 MB** | 123 |
+| `vehicle_observations` | 305,851 | 37 MB | 8.8 MB | **45 MB** | 155 |
+| `trip_statuses` | 31,096 | 5.4 MB | 2.9 MB | 8.4 MB | 277 |
+| `feed_polls` | 5,056 | 0.4 MB | 0.4 MB | 0.9 MB | 187 |
+
+**Whole database: 807 MB** (8:37 p.m.). About 650 MB of it is the schedule and everything other than the observations.
+
+**Rows per Ottawa day** (days the app ran only part of the time):
+
+| Day | Trip-update rows | Saved polls | Rows per poll | Vehicle rows | Saved polls | Rows per poll |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fri Dec 4 | 199,492 | 339 | 588 | 59,485 | 181 | 329 |
+| Sat Dec 5 | 458,753 | 1,296 | 354 | 151,855 | 675 | 225 |
+| Sun Dec 6 (to 8:33 p.m.) | 277,081 | 813 | 341 | 94,511 | 429 | 220 |
+
+- **Vehicles are saved on about half the polls.** OC Transpo rebuilds the vehicle-positions feed about once a minute, and the poller skips a feed it already saved (Milestone 5). So a full day saves about 1,440 vehicle polls and 2,880 trip-update polls. The earlier figure of about 2.6M rows a day counted vehicles on every poll.
+- **Weekends are much smaller:** about 345 trip updates and 222 vehicles per poll, against 588 and 329 on Friday.
+
+**Estimated full day** (rows per poll × saved polls per day × bytes per row):
+
+| | Weekday | Weekend |
+| --- | --- | --- |
+| Trip updates | 1.69M rows ≈ 208 MB | about 1.0M rows ≈ 122 MB |
+| Vehicles | 0.47M rows ≈ 73 MB | about 0.32M rows ≈ 50 MB |
+| **Total** | **about 2.2M rows ≈ 280 MB** | **about 1.3M rows ≈ 170 MB** |
+
+- These are **upper bounds**. The rows per poll come from hours the app happened to run, mostly daytime, and nights have fewer buses. A real 24-hour day comes in 10e (to confirm).
+- **7 days kept ≈ 1.7 GB at most.** Without retention: about 8 GB a month and growing.
+- Kept forever: `trip_statuses` about 8,700 rows a day ≈ 2.4 MB a day ≈ 0.9 GB a year; `feed_polls` 5,760 rows a day ≈ 1 MB a day ≈ 0.4 GB a year.
+
+**Predictions vs. results:**
+
+| Prediction | Result | Verdict |
+| --- | --- | --- |
+| About 580 trip updates per poll | 588 Fri, 354 Sat, 341 Sun | right for weekdays only (forgot weekends) |
+| 240–300 vehicles per poll | 329 Fri, 225 Sat, 220 Sun | range too narrow, same reason |
+| 120–150 B per row | 123 and 155 | right |
+| Trip updates about 2× vehicles | 2.4× | right |
+| About 300 MB a day | about 280 weekday, 170 weekend | close for weekdays, partly by luck: counted vehicles on every poll |
+| 2–3 GB kept with 7 days | about 1.7 GB at most | too high, same reason |
+| Whole database 0.5–0.7 GB | 807 MB | too low (the schedule is bigger than expected) |
+
+### 1.5 Measured: one batch
+
+`EXPLAIN (ANALYZE, BUFFERS)` of one batch of 50,000 trip-update rows older than Dec 5, 3:30 a.m., inside `BEGIN … ROLLBACK` (Dec 6, about 9:44 p.m.):
+
+```
+Index Scan using idx_trip_update_observations_received_at → Limit 50,000    16 ms   find 50,000 old ids
+Hash (4 MB)                                                                  25 ms   lookup table of those ids
+Seq Scan on trip_update_observations (907,674 rows)                          43 ms   keep rows whose id is in it
+Delete                                                                      142 ms   total (planning 7 ms)
+```
+
+- **142 ms per batch.** The prediction was 300–1,500 ms, about 2–10× too pessimistic.
+- **A weekday night today:** about 34 trip-update batches + about 10 vehicle batches ≈ **5–6 s**.
+- **To watch:** Postgres reads the whole table for each batch. With 7 days kept, the trip-update table will hold about 10–12M rows, so a batch could take about 0.5–1 s and a night **about 20–35 s** (estimate). Still fine at 3:30 a.m.; Postgres may also switch to primary-key lookups once the table is big. To confirm in 10e from the job's own log line.
+- **Space on disk:** a `DELETE` doesn't shrink the files. Autovacuum later marks the space reusable, and new rows fill it. By default autovacuum starts when about 20% of a table's rows are dead, and one night deletes about 1/8 of the table, so it may only run every second night. The tables should settle at about 8–10 days' worth of space (to confirm in 10e).
+
+### 1.6 Live checks and an accidental delete
+
+**The job, live (Dec 6, 9:12–9:20 p.m.).** Nothing was older than 7 days (both tables `0`, 9:12:57 p.m.). With the temporary argument `--ghostbus.retention.cron=0 * * * * *`:
+
+```
+21:16:00  scheduling-4  Deleted 0 vehicle rows and 0 trip-update rows received before 2026-11-30T02:16:00.0016Z in 11 ms
+21:17:00  scheduling-4  Deleted 0 … before 2026-11-30T02:17:00.0011Z in 3 ms
+… once a minute through 21:20:00, 3 ms each
+```
+
+- Cutoff = now − 7 days, in UTC, as predicted. Polling and the runner carried on normally (the runner on `scheduling-5`, so the fifth thread was used).
+
+**50,000 trip-update rows deleted by hand (Dec 6, about 9:20–9:40 p.m.).** While timing a batch with `psql`, one `EXPLAIN ANALYZE DELETE` ran **without its `BEGIN`**, so it committed. (`EXPLAIN ANALYZE` really runs the statement.)
+
+- It happened in a mix-up with the pager (`(END)` screen, where pasted text is ignored) and closed terminal tabs.
+- Two other attempts stayed open as `idle in transaction` (17 and 14 minutes) after their tabs were closed, because `psql` kept running inside the container. They held locks on the same rows, so the next attempt waited silently until they were ended with `pg_terminate_backend`, which rolled them back.
+
+| | Before | After |
+| --- | --- | --- |
+| Oldest trip-update row | Dec 4, 2:58:41 p.m. | Dec 4, **3:29:41 p.m.** |
+| Dec 4 trip-update rows | 199,492 | **149,492** |
+| Oldest vehicle row | Dec 4, 2:58:41 p.m. | unchanged |
+| `trip_statuses`, `feed_polls` | | unchanged |
+
+- **Lost:** raw trip updates for Fri Dec 4, about 2:58–3:29 p.m. (about 60 polls of 840–859 trips; the prediction "about 3:45 p.m." used the day's average of 588 per poll and was wrong).
+- **Not affected:** every verdict, all bus positions, the runner, the API and map (12 h at most), and the open checks (all Dec 5, or in `trip_statuses`). The first-run measurements from those minutes are already written in NOTES.md. The nightly job would have deleted these rows on Dec 12 anyway.
+- **The safe way to time a delete by hand:** `\pset pager off` first, then all three statements **on one line** (`BEGIN; EXPLAIN (ANALYZE) DELETE …; ROLLBACK;`), and check for `idle in transaction` sessions before leaving.
+
+### 1.7 Server size, so far
+
+| What | Size |
+| --- | --- |
+| Schedule and the rest (today) | about 0.65 GB |
+| Observations, 7 days kept | at most about 1.7 GB (plus the space autovacuum hasn't reused yet) |
+| `trip_statuses` + `feed_polls` | about 1.3 GB a year |
+| **First year** | **under 5 GB** |
+
+- A 20–30 GB disk is plenty, so disk doesn't decide the server size. Memory will (measured in 10b).
+
+---
+
+## Interview Q&A: retention
+
+**Why delete old observations at all?**
+About 2.2M raw rows arrive on a weekday (about 280 MB), and after 12 hours no code reads them: the runner catches up at most 12 hours after a restart, and the map only reads the newest poll. The verdicts in `trip_statuses` are the real history, at about 2.4 MB a day, and those are kept. Keeping 7 days of raw rows leaves time to re-check a finding by hand and caps them at about 1.7 GB.
+
+**Why delete in batches of 50,000 instead of one `DELETE`?**
+A single delete would work at 2M rows, and in Postgres it wouldn't block the poller's inserts. Batches keep each transaction short, so a failure loses one batch instead of the night's work, the disk load is spread out, and the log shows progress. One batch took 142 ms on the real data, so a weekday night is a few seconds today.
+
+**Postgres has no `DELETE … LIMIT`. How do you delete one batch?**
+A subquery picks up to 50,000 ids with `received_at` before the cutoff, using the `received_at` index, and the `DELETE` removes those ids. The method returns how many rows it deleted, and a batch that comes back short tells the loop to stop.
+
+**Why is there no `@Transactional` on the loop?**
+With one transaction around it, all the batches would commit together, which is the giant delete again, just slower. Without it, each `JdbcTemplate.update` commits on its own. I also saw what a long open transaction does: a forgotten `psql` session that had deleted rows without committing made a second delete on the same rows wait silently for 14 minutes.
+
+**What stops a bad setting from deleting everything?**
+The job refuses to start with `keep` under one day, so a typo such as `PT7H` (7 hours) stops the app at startup. A test covers it. The cutoff comes from an injected `Clock`, so a test can check "now − 7 days" exactly without waiting a week.
+
+**Does deleting rows free disk space?**
+Not directly. Postgres marks deleted rows dead, autovacuum later makes their space reusable, and new rows fill it, so the files stop growing instead of shrinking. `VACUUM FULL` would shrink them but locks the table while it rewrites it, which a 24/7 poller can't accept. I expect the tables to settle at about 8–10 days' worth of space and will check that on the server.
+
+**How did you size the server?**
+From measurements, not guesses: bytes per row from `pg_total_relation_size` (123 and 155), rows per saved poll per day from the data, and the fact that vehicles are only saved on about half the polls. That gives under 5 GB in the first year, so disk isn't the constraint; memory is measured separately once the app runs in a container.

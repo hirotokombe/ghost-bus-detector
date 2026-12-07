@@ -1,6 +1,6 @@
 # Database Guide
 
-This document explains how the Ghost-Bus Detector database is organized, why it's designed this way, and how to work with it. The SQL itself lives in `src/main/resources/db/migration/` (V1–V3).
+This document explains how the Ghost-Bus Detector database is organized, why it's designed this way, and how to work with it. The SQL itself lives in `src/main/resources/db/migration/` (V1–V6).
 
 ---
 
@@ -244,10 +244,10 @@ erDiagram
 
 | Table | Purpose |
 |---|---|
-| `feed_polls` | Every attempt to fetch a live feed, including failures. Used to tell whether the feed is healthy, stale, or down. |
-| `vehicle_observations` | One row per vehicle per poll: where each bus was and which trip it said it was running. |
-| `trip_update_observations` | One row per trip per poll from the trip-updates feed. Cancelled trips show up here (`schedule_relationship = 'CANCELED'`). |
-| `trip_statuses` | The app's conclusion for every planned trip on every service day. One row per `(service_date, trip_id)`. |
+| `feed_polls` | Every attempt to fetch a live feed, including failures. Used to tell whether the feed is healthy, stale, or down. Kept forever. |
+| `vehicle_observations` | One row per vehicle per saved poll: where each bus was and which trip it said it was running. **Kept 7 days** (see 4.4). |
+| `trip_update_observations` | One row per trip per saved poll from the trip-updates feed. Cancelled trips show up here (`schedule_relationship = 'CANCELED'`). **Kept 7 days** (see 4.4). |
+| `trip_statuses` | The app's conclusion for every planned trip on every service day. One row per `(service_date, trip_id)`. Kept forever. |
 
 ### Three different timestamps
 
@@ -326,6 +326,25 @@ The live feed can mention trips the loaded schedule doesn't know about: a schedu
 | No `DEFAULT` on route colours | A batch insert lists every column, so a default would never apply. The loader or the UI picks fallbacks. |
 | `trip_statuses` key is `(service_date, trip_id)`, date first | Almost every query asks for "trips on date X", and a composite key can be searched by its first column alone. |
 
+### 4.4 Retention: raw observations kept 7 days, deleted nightly in batches
+
+**Decision:** every night at 3:30 a.m. (`ghostbus.retention`), rows of `vehicle_observations` and `trip_update_observations` received more than 7 days ago are deleted, 50,000 at a time. `trip_statuses` and `feed_polls` are kept forever.
+
+**Why:**
+- After 12 hours no code reads the raw rows (the runner catches up at most 12 hours after a restart; the map reads only the newest poll). The verdicts in `trip_statuses` are the real history.
+- Measured growth (Dec 6): about 2.2M raw rows ≈ 280 MB on a weekday, about 1.3M ≈ 170 MB on a weekend. 7 days kept ≈ 1.7 GB at most; without retention about 8 GB a month.
+- 7 days leaves time to re-check a finding by hand.
+
+**How:** Postgres has no `DELETE … LIMIT`, so each batch is `DELETE … WHERE id IN (SELECT id … WHERE received_at < :cutoff LIMIT :n)`, served by the `received_at` indexes. Each batch commits on its own (no transaction around the loop), and a batch that comes back short ends the loop. One batch of 50,000 took 142 ms on the real data.
+
+| Option | Pros | Cons |
+|---|---|---|
+| One `DELETE` of the whole day | Simplest | One long transaction; a failure loses all the work; big load spike |
+| **Batched `DELETE` (chosen)** | No schema change; short transactions; progress in the log | Each batch re-reads part of the table; space is reused rather than freed |
+| Daily partitions, `DROP` the oldest | Instant, frees disk at once | Partitioning existing tables is a bigger migration; every query and index must suit it |
+
+Partitions stay the fallback if the nightly delete becomes slow. Details and measurements: `DEPLOYMENT.md`.
+
 ---
 
 ## 5. Indexes
@@ -340,8 +359,8 @@ The live feed can mention trips the loaded schedule doesn't know about: a schedu
 |---|---|
 | `trips (service_id)` | "Which trips run under the service_ids active on date X?" (the daily planner) |
 | `feed_polls (feed_type, polled_at)` | "What were the last few polls of this feed, and has `feed_timestamp` moved?" (feed health). `feed_type` is an equality filter, so it comes first. |
-| `vehicle_observations (received_at)` | Three uses, all filtering on recent time: the state engine ("what arrived since my last run?"), the live-vehicles API ("all rows from the latest poll"), and the retention cleanup ("delete rows older than N days"). |
-| `trip_update_observations (received_at)` | The same three uses, for trip updates. |
+| `vehicle_observations (received_at)` | Three uses, all filtering on time: the state engine ("what arrived since my last run?"), the live-vehicles API ("all rows from the latest poll"), and the retention cleanup ("delete rows older than 7 days"). |
+| `trip_update_observations (received_at)` | The same three uses, for trip updates. Measured: finding one batch of 50,000 old ids took 16 ms. |
 | `feed_versions_one_active` (unique, partial) | Not for speed. It enforces the "at most one ACTIVE schedule" rule. |
 
 ### Queries already covered by primary keys
@@ -372,7 +391,7 @@ Flyway runs the numbered files in `db/migration/` in order and records each one,
 | Situation | What to do |
 |---|---|
 | Changing a migration that has only run on your **local** database | Edit it, run `docker compose down -v` (deletes the local database volume), and restart the app. |
-| Changing the schema after a migration has run on a database you can't wipe (the deployed app, a teammate's DB) | **Never edit the old file.** Add a new one, e.g. `V4__add_retention_column.sql`. |
+| Changing the schema after a migration has run on a database you can't wipe (the deployed app, a teammate's DB) | **Never edit the old file.** Add a new one, e.g. `V7__add_retention_column.sql`. |
 | App fails with "Migration checksum mismatch" | A file that already ran was edited. Locally: `docker compose down -v`. Elsewhere: revert the edit and add a new migration instead. |
 
 `spring.jpa.hibernate.ddl-auto` is set to `validate`, so Hibernate only checks that entity classes match the tables. Flyway is the only thing that changes the schema.
@@ -394,11 +413,11 @@ These are still unverified and may need new migrations later:
 - **Live `trip_id`s:** do they match `trips.txt` exactly? This is unconfirmed until we have API access.
 - **Cancellations:** what does a cancelled trip look like in OC Transpo's trip-updates feed?
 - **`start_date`:** does the feed always include it?
-- **Retention:** how long to keep observation rows. Volume is roughly (vehicles in service × 2,880 polls per day) rows per day for each feed.
 - **Foreign-key cost on `stop_times`:** not measured yet. `COPY` still checks `trip_id` and `stop_id` for every row; how much of the ~25–31 s that takes is to confirm.
 - **Import locking:** replacing the schedule inside one transaction may block readers until it commits. `TRUNCATE` takes the strongest table lock, so readers of the schedule tables will wait for the whole import (~40–45 s today). Check whether that matters in practice.
+- **Space after retention:** a `DELETE` doesn't shrink the files; autovacuum makes the space reusable. The observation tables should settle at about 8–10 days' worth of space (to confirm on the server).
 
-**Resolved:** `agency_id` (every route has `agency_id = 1`, so the loader needs no fill-in) and `route_type` (only `0` and `3`, both in the `CHECK` list). Both were confirmed when all 178 routes loaded under the V1 constraints; details are in `NOTES.md`.
+**Resolved:** `agency_id` (every route has `agency_id = 1`, so the loader needs no fill-in) and `route_type` (only `0` and `3`, both in the `CHECK` list). Both were confirmed when all 178 routes loaded under the V1 constraints; details are in `NOTES.md`. **Retention** (Dec 6): raw observations are kept 7 days and deleted nightly in batches (4.4).
 
 ---
 
@@ -416,3 +435,4 @@ These are still unverified and may need new migrations later:
 | **Autocommit** | Each statement is its own transaction and is saved the moment it runs. `JdbcTemplate`'s behaviour outside a transaction. |
 | **Stale feed** | The feed responds, but its contents stopped updating. |
 | **Retention** | How long old rows are kept before being deleted. |
+| **Autovacuum** | Postgres's background process that makes the space of deleted rows reusable. |

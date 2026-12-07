@@ -9,7 +9,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 
-// Saves what one poll saw. Every row of one poll gets the same received_at (= feed_polls.polled_at).
+// Saves what one poll saw, and deletes old rows. Every row of one poll gets the same received_at (= feed_polls.polled_at).
 @Repository
 public class ObservationRepository {
 
@@ -26,6 +26,23 @@ public class ObservationRepository {
                                                   start_date, start_time_seconds, schedule_relationship,
                                                   vehicle_id, next_stop_sequence)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+    // One batch of rows received before the cutoff. Postgres has no DELETE ... LIMIT, so pick the ids first.
+    private static final String DELETE_OLD_VEHICLES = """
+            DELETE FROM vehicle_observations
+            WHERE id IN (SELECT id
+                         FROM vehicle_observations
+                         WHERE received_at < ?
+                         LIMIT ?)
+            """;
+
+    private static final String DELETE_OLD_TRIP_UPDATES = """
+            DELETE FROM trip_update_observations
+            WHERE id IN (SELECT id
+                         FROM trip_update_observations
+                         WHERE received_at < ?
+                         LIMIT ?)
             """;
 
     private final JdbcTemplate jdbcTemplate;
@@ -73,6 +90,16 @@ public class ObservationRepository {
             });
         }
         jdbcTemplate.batchUpdate(INSERT_TRIP_UPDATE, rows);
+    }
+
+    // Deletes up to batchSize vehicle rows received before the cutoff; returns how many it deleted
+    public int deleteOldVehicles(Instant cutoff, int batchSize) {
+        return jdbcTemplate.update(DELETE_OLD_VEHICLES, utc(cutoff), batchSize);
+    }
+
+    // Deletes up to batchSize trip-update rows received before the cutoff; returns how many it deleted
+    public int deleteOldTripUpdates(Instant cutoff, int batchSize) {
+        return jdbcTemplate.update(DELETE_OLD_TRIP_UPDATES, utc(cutoff), batchSize);
     }
 
     // The driver can't send an Instant; OffsetDateTime at UTC goes into TIMESTAMPTZ (null stays null)

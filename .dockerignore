@@ -1,0 +1,9 @@
+.env
+*.env
+.git
+.idea
+*.iml
+target
+data
+docs
+http

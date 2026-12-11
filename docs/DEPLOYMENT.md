@@ -273,6 +273,43 @@ Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, 
 
 - The app restarted when Caddy was added (port change), and "healthy since" stayed at 12:09:27 p.m. because the gap was under 3 minutes. The restart also ran the planner with the schedule already loaded, so trips appeared at once.
 
+### 4.3 Running 24/7: the first days (checked Dec 10, 2026)
+
+| Check | Result |
+| --- | --- |
+| Polls per full day | 2,856 (Dec 8), 2,855 (Dec 9) per feed: a poll takes about 0.5 s on top of the 30 s fixed delay |
+| Gaps over 2 minutes since Dec 7, 12:09 p.m. | **none** |
+| Failed polls | trip updates 14 / 28 / 17 a day (Dec 8–10), vehicles 0–8: **68 × HTTP 400** from OC Transpo's API, 3 download errors. Single failures; the next poll 30 s later succeeds |
+| Disk | 9.3 GB of 19 GB used (Dec 10) |
+| Memory | app **988 MiB of its 1 GiB limit**; database 230 MiB; Caddy 15 MiB |
+
+**The app was killed twice for memory.** The kernel log (`sudo dmesg -T`) shows `Memory cgroup out of memory: Killed process … (java)` on Dec 9 at 12:21 a.m. and 6:22 p.m. (Ottawa), at about 1,000 MiB. Docker restarted it within seconds (`restarts=2`), so the gap check didn't see it. Both came about 1 minute after a 6-hourly schedule *check*; no schedule was imported then (`feed_versions`: only Dec 7 and Dec 8, 12:19 a.m., `S1000531--`). The thread that hit the limit was an `HttpClient` worker, so the likely cause is the 50 MB zip download on top of a process already near the limit (to confirm). Java with `MaxRAMPercentage=75` uses up to 768 MB of heap plus about 250 MB of its own overhead, which is the whole 1 GiB.
+
+- **Fix (Dec 10, 10:40 p.m.):** `mem_limit: 1536m`, `-XX:MaxRAMPercentage=60` (heap up to about 920 MB, about 600 MB for the rest). Check: `sudo dmesg -T | grep -c "Killed process"` stays at 2.
+
+## 5. First findings: ghosts on fully watched weekdays
+
+| Day | Bus trips | Flagged `GHOST` | Vanished | Cancelled (announced) | Completed |
+| --- | --- | --- | --- | --- | --- |
+| Tue Dec 8 | 7,446 | 35 | 18 | 140 | 7,243 |
+| Wed Dec 9 | 7,438 | 35 | 21 | 235 | 7,131 |
+
+**Every flagged ghost was checked by hand** (Dec 10) against OC Transpo's own trip-updates feed and the named bus's positions:
+
+| Evidence | Ghosts | Verdict |
+| --- | --- | --- |
+| The trip-updates feed never named a bus (23 with no rows at all, 1 with timetable predictions only) | 24 | **Real**: OC Transpo had dropped the trip without announcing it. Includes all six morning trips of block 20-01 (Tue 4:36–10:49 a.m.) and route 18's 11:45 p.m. on Wed |
+| A bus was named but never reported a position during the trip (e.g. bus 6681, all three route 39 trips Wed 6:40–7:41 p.m.) | 9 | **Real**: assigned on paper only |
+| The named bus was elsewhere and never came within 4 km of the trip's last stop (route 86 Tue 2:24 p.m., route 165 Wed 5 p.m.) | 2 | **Real** |
+| The named bus reached the trip's last stop (within 0.3 km), while still reporting **its previous trip's ID**, which had already ended | 33 | **False ghost**: the trip ran, the bus never switched its trip ID |
+| Unclear (bus appeared late, 0.8 km from the end; or sat at the end stop) | 2 | Not counted |
+
+- **Confirmed ghosts: about 21 on Tue Dec 8 and 14 on Wed Dec 9** (0.3% and 0.2% of bus trips). The app flags 35 a day; about half are the stale-ID pattern.
+- **The stale-ID pattern:** route 45 (Wed 9:00–9:35 p.m.): bus 4838 reported the 8:35 p.m. trip for four short runs; route 58 (Tue 6:26–7:25 p.m.): bus 4700 reported the 5:32 p.m. trip for an hour; route 34 (Tue 9:08 and 9:36 p.m.): bus 4657 still reported its previous trip on **route 39** (an interlined block). One case (route 51, Tue 6:34 a.m.) was a bus on an added trip (`-1082007003`) that the matching rule didn't pair.
+- **Possible fix (not built):** treat a never-seen trip as run when the trip-updates feed names a bus for it **and** that bus reports a position within about 0.3 km of the trip's last stop between its start and end + 15 minutes. On these two days that rule would clear the 33 false ghosts and keep all 35 real ones; the two unclear ones would need a decision.
+- Cancellations were much higher than expected (140 and 235 a day; prediction 20–60).
+- Queries used: see `claude/HANDOFF.md` → how-tos.
+
 ---
 
 ## Interview Q&A
@@ -309,3 +346,9 @@ From measurements: the app used 385 MiB in a container, so it gets a 1 GB limit 
 
 **How is HTTPS set up?**
 Caddy runs as a third container in front of the app on ports 80 and 443 and gets and renews a Let's Encrypt certificate by itself. The app's own port is bound to the server's loopback address only, so the internet can reach it only through Caddy. The address uses sslip.io, a free DNS name that resolves to the server's IP, so no domain had to be bought.
+
+**How do you know the ghosts are real?**
+I checked every one flagged on two fully watched weekdays against independent evidence: whether OC Transpo's own trip-updates feed named a bus for the trip, and where that bus actually was. 35 of 70 had no bus at all or a bus that never reported or was kilometres away: real. 33 had a bus that reached the trip's last stop while still reporting its previous trip's ID: the trip ran, so those are false ghosts. The app's rule only trusts the trip ID, so it over-counts by about half; the fix is to also accept "the assigned bus reached this trip's last stop during its time".
+
+**What went wrong in production?**
+The app was killed twice by the kernel for exceeding its 1 GiB container limit. Docker restarted it within seconds, so polling never had a gap over 2 minutes and I only found it by checking `restarts` and `dmesg`. Java's heap was allowed 75% of the limit and its own overhead took the rest; I raised the limit to 1.5 GiB and lowered the heap share to 60%, leaving about 600 MB of room.

@@ -4,6 +4,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 
@@ -87,6 +88,83 @@ public class SightingRepository {
                      AND (same.first_seen_at IS NULL OR same.last_vehicle_id = s.last_vehicle)) = 1
             """;
 
+    // A trip never seen under its own ID counts as seen when the bus OC Transpo named for it (between its start and
+    // end + after_end) came within radius_km of its last stop from its halfway point on, having been at least
+    // min_km_away before. The bus kept reporting its previous trip's ID. One bus per trip: the first to arrive.
+    private static final String MERGE_ARRIVAL_SIGHTINGS = """
+            WITH params AS (
+                SELECT CAST(? AS DATE)             AS from_date,
+                       CAST(? AS TIMESTAMPTZ)      AS since,
+                       ? * INTERVAL '1 second'     AS after_end,
+                       CAST(? AS DOUBLE PRECISION) AS radius_km,
+                       CAST(? AS DOUBLE PRECISION) AS min_km_away
+            ),
+            candidates AS (
+                SELECT DISTINCT ts.service_date, ts.trip_id, ts.scheduled_start, ts.scheduled_end,
+                                ts.scheduled_end + p.after_end AS window_end,
+                                ts.last_stop_lat, ts.last_stop_lon, u.vehicle_id
+                FROM trip_statuses ts
+                CROSS JOIN params p
+                JOIN trip_update_observations u
+                  ON u.start_date = ts.service_date
+                 AND u.trip_id = ts.trip_id
+                 AND u.vehicle_id IS NOT NULL
+                 AND u.received_at BETWEEN ts.scheduled_start AND ts.scheduled_end + p.after_end
+                WHERE ts.service_date >= p.from_date
+                  AND ts.first_seen_at IS NULL
+                  AND ts.last_stop_lat IS NOT NULL
+                  AND ts.last_stop_lon IS NOT NULL
+                  AND ts.scheduled_end + p.after_end >= p.since
+            ),
+            positions AS (
+                SELECT c.service_date, c.trip_id, c.vehicle_id,
+                       COALESCE(v.vehicle_timestamp, v.received_at) AS seen_at,
+                       SQRT(POWER((v.latitude - c.last_stop_lat) * 111.2, 2)
+                          + POWER((v.longitude - c.last_stop_lon) * 111.2 * COS(RADIANS(c.last_stop_lat)), 2)) AS km
+                FROM candidates c
+                JOIN vehicle_observations v
+                  ON v.vehicle_id = c.vehicle_id
+                 AND v.received_at BETWEEN c.scheduled_start AND c.window_end
+                 AND v.latitude IS NOT NULL
+                 AND v.longitude IS NOT NULL
+            ),
+            arrivals AS (
+                SELECT c.service_date, c.trip_id, c.vehicle_id, MIN(pos.seen_at) AS arrived_at
+                FROM candidates c
+                CROSS JOIN params p
+                JOIN positions pos
+                  ON pos.service_date = c.service_date AND pos.trip_id = c.trip_id AND pos.vehicle_id = c.vehicle_id
+                WHERE pos.km <= p.radius_km
+                  AND pos.seen_at >= c.scheduled_start + (c.scheduled_end - c.scheduled_start) / 2
+                GROUP BY c.service_date, c.trip_id, c.vehicle_id
+            ),
+            came_from AS (
+                SELECT a.service_date, a.trip_id, a.vehicle_id, a.arrived_at
+                FROM arrivals a
+                CROSS JOIN params p
+                JOIN positions pos
+                  ON pos.service_date = a.service_date AND pos.trip_id = a.trip_id AND pos.vehicle_id = a.vehicle_id
+                 AND pos.seen_at < a.arrived_at
+                GROUP BY a.service_date, a.trip_id, a.vehicle_id, a.arrived_at, p.min_km_away
+                HAVING MAX(pos.km) >= p.min_km_away
+            ),
+            first_arrival AS (
+                SELECT DISTINCT ON (service_date, trip_id) service_date, trip_id, vehicle_id, arrived_at
+                FROM came_from
+                ORDER BY service_date, trip_id, arrived_at
+            )
+            UPDATE trip_statuses ts
+            SET first_seen_at           = f.arrived_at,
+                last_seen_at            = f.arrived_at,
+                last_vehicle_id         = f.vehicle_id,
+                last_seen_stop_sequence = ts.last_stop_sequence,
+                updated_at              = now()
+            FROM first_arrival f
+            WHERE ts.service_date = f.service_date
+              AND ts.trip_id = f.trip_id
+              AND ts.first_seen_at IS NULL
+            """;
+
     private final JdbcTemplate jdbcTemplate;
 
     public SightingRepository(JdbcTemplate jdbcTemplate) {
@@ -106,5 +184,15 @@ public class SightingRepository {
     // Returns how many planned trips got a sighting from an added trip
     public int mergeAddedTripSightings(Instant since, ZoneId zone) {
         return jdbcTemplate.update(MERGE_ADDED_TRIP_SIGHTINGS, zone.getId(), since.atOffset(ZoneOffset.UTC));
+    }
+
+    // Returns how many never-seen trips counted as seen because the bus named for them reached their last stop
+    public int mergeArrivalSightings(LocalDate fromDate, Instant since, ArrivalLimits limits) {
+        return jdbcTemplate.update(MERGE_ARRIVAL_SIGHTINGS,
+                fromDate,
+                since.atOffset(ZoneOffset.UTC),
+                limits.afterEnd().toSeconds(),
+                limits.radiusKm(),
+                limits.minKmAway());
     }
 }

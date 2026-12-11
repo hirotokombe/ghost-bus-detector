@@ -1,6 +1,6 @@
 # Database Guide
 
-This document explains how the Ghost-Bus Detector database is organized, why it's designed this way, and how to work with it. The SQL itself lives in `src/main/resources/db/migration/` (V1–V6).
+This document explains how the Ghost-Bus Detector database is organized, why it's designed this way, and how to work with it. The SQL itself lives in `src/main/resources/db/migration/` (V1–V7).
 
 ---
 
@@ -225,6 +225,8 @@ erDiagram
         TEXT route_id "copied"
         TIMESTAMPTZ scheduled_start "copied"
         TIMESTAMPTZ scheduled_end "copied"
+        DOUBLE last_stop_lat "copied"
+        DOUBLE last_stop_lon "copied"
         TEXT status
         TIMESTAMPTZ first_seen_at
         TIMESTAMPTZ last_seen_at
@@ -284,7 +286,7 @@ A trip running at 1:30 a.m. Monday may belong to **Sunday's** service. The feed'
 
 ### 4.1 One schedule at a time, with no foreign keys from tracking into the schedule
 
-**Decision:** the schedule tables hold only the current schedule, and each import replaces them completely. `trip_statuses` **copies** the few schedule facts it needs (route, headsign, scheduled start and end, last stop sequence) instead of pointing at `trips`.
+**Decision:** the schedule tables hold only the current schedule, and each import replaces them completely. `trip_statuses` **copies** the few schedule facts it needs (route, headsign, scheduled start and end, last stop sequence, and since V7 the last stop's coordinates) instead of pointing at `trips`.
 
 **Why:** OC Transpo publishes a new schedule about weekly, and `trip_id`s can change between versions. If `trip_statuses.trip_id` had a foreign key to `trips`:
 - Postgres would refuse to delete the old trips during a re-import, because history rows point at them.
@@ -299,6 +301,8 @@ A trip running at 1:30 a.m. Monday may belong to **Sunday's** service. The feed'
 | **Keep one schedule, copy what `trip_statuses` needs (chosen)** | Simple schedule tables; history stays meaningful | A little duplicated data |
 
 Copying also speeds up the state engine: it reads a trip's start and end times straight from `trip_statuses` every 30 seconds, instead of computing them from 2.9 million `stop_times` rows.
+
+**The last stop's coordinates (V7, Dec 11):** `last_stop_lat` and `last_stop_lon` are copied by the planner from `stops`, through the trip's `stop_times` row with the highest `stop_sequence`. The stale-trip-ID fix needs them to check whether the bus named for a trip reached its last stop, and copying keeps that check working after a schedule re-import, with no schedule tables in its tests. Adding the two nullable columns without a default changed only the table's definition (no rows rewritten). Rows planned before V7 keep `NULL` (the planner's `ON CONFLICT … DO NOTHING` leaves existing rows alone), and so does a stop with no coordinates; the arrival check will skip both.
 
 ### 4.2 Strict constraints on the schedule, permissive on the live feed
 
@@ -391,7 +395,7 @@ Flyway runs the numbered files in `db/migration/` in order and records each one,
 | Situation | What to do |
 |---|---|
 | Changing a migration that has only run on your **local** database | Edit it, run `docker compose down -v` (deletes the local database volume), and restart the app. |
-| Changing the schema after a migration has run on a database you can't wipe (the deployed app, a teammate's DB) | **Never edit the old file.** Add a new one, e.g. `V7__add_retention_column.sql`. |
+| Changing the schema after a migration has run on a database you can't wipe (the deployed app, a teammate's DB) | **Never edit the old file.** Add a new one, e.g. `V8__add_some_column.sql`. |
 | App fails with "Migration checksum mismatch" | A file that already ran was edited. Locally: `docker compose down -v`. Elsewhere: revert the edit and add a new migration instead. |
 
 `spring.jpa.hibernate.ddl-auto` is set to `validate`, so Hibernate only checks that entity classes match the tables. Flyway is the only thing that changes the schema.
@@ -414,10 +418,9 @@ These are still unverified and may need new migrations later:
 - **Cancellations:** what does a cancelled trip look like in OC Transpo's trip-updates feed?
 - **`start_date`:** does the feed always include it?
 - **Foreign-key cost on `stop_times`:** not measured yet. `COPY` still checks `trip_id` and `stop_id` for every row; how much of the ~25–31 s that takes is to confirm.
-- **Import locking:** replacing the schedule inside one transaction may block readers until it commits. `TRUNCATE` takes the strongest table lock, so readers of the schedule tables will wait for the whole import (~40–45 s today). Check whether that matters in practice.
 - **Space after retention:** a `DELETE` doesn't shrink the files; autovacuum makes the space reusable. The observation tables should settle at about 8–10 days' worth of space (to confirm on the server).
 
-**Resolved:** `agency_id` (every route has `agency_id = 1`, so the loader needs no fill-in) and `route_type` (only `0` and `3`, both in the `CHECK` list). Both were confirmed when all 178 routes loaded under the V1 constraints; details are in `NOTES.md`. **Retention** (Dec 6): raw observations are kept 7 days and deleted nightly in batches (4.4).
+**Resolved:** `agency_id` (every route has `agency_id = 1`, so the loader needs no fill-in) and `route_type` (only `0` and `3`, both in the `CHECK` list). Both were confirmed when all 178 routes loaded under the V1 constraints; details are in `NOTES.md`. **Retention** (Dec 6): raw observations are kept 7 days and deleted nightly in batches (4.4). **Import locking** (Dec 11): confirmed. While the laptop imported schedule `S1000532--` (4,175,634 stop times, 77.9 s), the planner's query for Dec 10 waited on the import's `TRUNCATE` lock and finished 30 ms after the import committed (61.3 s in all). The runner kept running during the import (21–40 ms per run) because it reads only `trip_statuses`, never the schedule tables (4.1). In practice a weekly import delays one planner run by about a minute, which is harmless.
 
 ---
 

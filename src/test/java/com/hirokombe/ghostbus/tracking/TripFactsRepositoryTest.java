@@ -33,8 +33,8 @@ class TripFactsRepositoryTest {
 
     private static final Path TINY_FEED = Path.of("src/test/resources/gtfs/tiny");
     private static final ServiceDay DEC_1 = new ServiceDay(LocalDate.of(2026, 12, 1), ZoneId.of("America/Toronto"));
-    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3);
-    private static final PlannedTrip T2 = new PlannedTrip("T2", "11", "11", "To C", 0, 89400, 91800, 3);
+    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3, 45.42, -75.68);
+    private static final PlannedTrip T2 = new PlannedTrip("T2", "11", "11", "To C", 0, 89400, 91800, 3, 45.42, -75.68);
     private static final Instant SINCE = est("2026-12-01T07:55");   // the runner's window starts here
 
     @Autowired private GtfsScheduleImporter importer;

@@ -29,7 +29,7 @@ class SightingRepositoryTest {
 
     private static final Path TINY_FEED = Path.of("src/test/resources/gtfs/tiny");
     private static final ServiceDay DEC_1 = new ServiceDay(LocalDate.of(2026, 12, 1), ZoneId.of("America/Toronto"));
-    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3);
+    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3, 45.42, -75.68);
     private static final ZoneId OTTAWA = ZoneId.of("America/Toronto");
 
     @Autowired private GtfsScheduleImporter importer;
@@ -158,7 +158,7 @@ class SightingRepositoryTest {
     @Test
     void addedTripIsIgnoredWhenTwoPlannedTripsShareTheStart() {
         tripStatuses.insertScheduled(DEC_1, feedVersionId(),
-                List.of(new PlannedTrip("T3", "11", "11", "To A", 1, 28800, 29400, 3)));   // 8:00 the other way
+                List.of(new PlannedTrip("T3", "11", "11", "To A", 1, 28800, 29400, 3, 45.42, -75.68)));   // 8:00 the other way
         addedTripReport("-1", "2026-12-01", 28800, "4696", "2026-12-01T08:02");
 
         assertEquals(0, repository.mergeAddedTripSightings(est("2026-12-01T07:55"), OTTAWA));
@@ -177,7 +177,7 @@ class SightingRepositoryTest {
     @Test
     void addedTripPastMidnightMatchesByServiceDay() {
         tripStatuses.insertScheduled(DEC_1, feedVersionId(),
-                List.of(new PlannedTrip("T2", "11", "11", "To C", 0, 89400, 91800, 3)));   // 24:50:00
+                List.of(new PlannedTrip("T2", "11", "11", "To C", 0, 89400, 91800, 3, 45.42, -75.68)));   // 24:50:00
         addedTripReport("-5", "2026-12-01", 89400, "4697", "2026-12-02T00:52");             // Wed 12:52 a.m.
 
         assertEquals(1, repository.mergeAddedTripSightings(est("2026-12-02T00:45"), OTTAWA));
@@ -188,7 +188,7 @@ class SightingRepositoryTest {
     @Test
     void addedTripMatchesTheOnlyFreeTripWhenAnotherBusRunsItsTwin() {
         tripStatuses.insertScheduled(DEC_1, feedVersionId(),
-                List.of(new PlannedTrip("T3", "11", "11", "To A", 1, 28800, 29400, 3)));   // 8:00 the other way
+                List.of(new PlannedTrip("T3", "11", "11", "To A", 1, 28800, 29400, 3, 45.42, -75.68)));   // 8:00 the other way
         busReport("T3", "2026-12-01", "4814", "2026-12-01T08:01");                          // T3 under its own ID
         repository.mergeVehicleSightings(est("2026-12-01T07:55"));
         addedTripReport("-1648991245", "2026-12-01", 28800, "2227", "2026-12-01T08:02");
@@ -201,7 +201,7 @@ class SightingRepositoryTest {
     @Test
     void addedTripIsMatchedOnceTheTwinsBusShowsUp() {
         tripStatuses.insertScheduled(DEC_1, feedVersionId(),
-                List.of(new PlannedTrip("T3", "11", "11", "To A", 1, 28800, 29400, 3)));
+                List.of(new PlannedTrip("T3", "11", "11", "To A", 1, 28800, 29400, 3, 45.42, -75.68)));
         addedTripReport("-1648991245", "2026-12-01", 28800, "2227", "2026-12-01T08:02");
         assertEquals(0, repository.mergeAddedTripSightings(est("2026-12-01T07:55"), OTTAWA));   // both free: can't tell
 

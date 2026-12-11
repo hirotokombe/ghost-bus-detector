@@ -7,5 +7,7 @@ public record PlannedTrip(String tripId,
                           Integer directionId,
                           int firstDepartureSeconds,
                           int lastArrivalSeconds,
-                          int lastStopSequence) {
+                          int lastStopSequence,
+                          Double lastStopLat,    // null if the stop has no location
+                          Double lastStopLon) {
 }

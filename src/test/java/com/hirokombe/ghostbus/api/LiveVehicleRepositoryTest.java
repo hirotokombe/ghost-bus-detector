@@ -29,7 +29,7 @@ class LiveVehicleRepositoryTest {
 
     private static final Path TINY_FEED = Path.of("src/test/resources/gtfs/tiny");
     private static final ServiceDay DEC_1 = new ServiceDay(LocalDate.of(2026, 12, 1), ZoneId.of("America/Toronto"));
-    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3);
+    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3, 45.42, -75.68);
     private static final Instant OLDER_FEED = Instant.parse("2026-12-01T13:02:00Z");
     private static final Instant NEWEST_FEED = Instant.parse("2026-12-01T13:02:30Z");
 

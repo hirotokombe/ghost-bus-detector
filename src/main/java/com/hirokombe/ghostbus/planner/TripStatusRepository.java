@@ -17,8 +17,8 @@ public class TripStatusRepository {
     private static final String INSERT_SCHEDULED = """
             INSERT INTO trip_statuses (service_date, trip_id, feed_version_id, route_id, route_short_name,
                                        trip_headsign, direction_id, scheduled_start, scheduled_end,
-                                       last_stop_sequence)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                       last_stop_sequence, last_stop_lat, last_stop_lon)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (service_date, trip_id) DO NOTHING
             """;
 
@@ -58,7 +58,9 @@ public class TripStatusRepository {
                     trip.directionId(),
                     day.at(trip.firstDepartureSeconds()).atOffset(ZoneOffset.UTC),
                     day.at(trip.lastArrivalSeconds()).atOffset(ZoneOffset.UTC),
-                    trip.lastStopSequence()
+                    trip.lastStopSequence(),
+                    trip.lastStopLat(),
+                    trip.lastStopLon()
             });
         }
         jdbcTemplate.batchUpdate(INSERT_SCHEDULED, rows);

@@ -157,7 +157,7 @@ class DailyPlannerTest {
     // Saves a 10-minute trip planned from the old schedule, with the status the state engine gave it
     private void saveOld(LocalDate date, String tripId, String startTime, String status) {
         int start = LocalTime.parse(startTime).toSecondOfDay();
-        PlannedTrip trip = new PlannedTrip(tripId, "11", "11", "To C", 0, start, start + 600, 3);
+        PlannedTrip trip = new PlannedTrip(tripId, "11", "11", "To C", 0, start, start + 600, 3, null, null);
         tripStatuses.insertScheduled(new ServiceDay(date, OTTAWA), oldVersion, List.of(trip));
         jdbcTemplate.update("UPDATE trip_statuses SET status = ? WHERE service_date = ? AND trip_id = ?",
                 status, date, tripId);

@@ -19,6 +19,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,8 +32,9 @@ class TripStatusRepositoryTest {
     private static final ServiceDay DEC_1 = new ServiceDay(LocalDate.of(2026, 12, 1), OTTAWA);
     private static final ServiceDay DEC_2 = new ServiceDay(LocalDate.of(2026, 12, 2), OTTAWA);
 
-    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3);
-    private static final PlannedTrip T2 = new PlannedTrip("T2", "11", "11", "To C", 0, 89400, 91800, 3);
+    // Both trips end at stop C (45.42, -75.68)
+    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3, 45.42, -75.68);
+    private static final PlannedTrip T2 = new PlannedTrip("T2", "11", "11", "To C", 0, 89400, 91800, 3, 45.42, -75.68);
 
     // The new schedule became active at 2:00 p.m. on Dec 1
     private static final Instant SWITCH_OVER = OffsetDateTime.parse("2026-12-01T14:00-05:00").toInstant();
@@ -87,6 +89,26 @@ class TripStatusRepositoryTest {
         repository.insertScheduled(DEC_1, activeVersion, List.of(T1));
 
         assertEquals("TRACKED", statusOf("T1"));
+    }
+
+    @Test
+    void savesTheLastStopsLocation() {
+        repository.insertScheduled(DEC_1, activeVersion, List.of(T1));
+
+        Map<String, Object> row = lastStopOf("T1");
+        assertEquals(45.42, row.get("last_stop_lat"));
+        assertEquals(-75.68, row.get("last_stop_lon"));
+    }
+
+    @Test
+    void savesNoLocationWhenTheStopHasNone() {
+        PlannedTrip noLocation = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3, null, null);
+
+        repository.insertScheduled(DEC_1, activeVersion, List.of(noLocation));
+
+        Map<String, Object> row = lastStopOf("T1");
+        assertNull(row.get("last_stop_lat"));
+        assertNull(row.get("last_stop_lon"));
     }
 
     // MID-DAY SCHEDULE CHANGE
@@ -158,7 +180,7 @@ class TripStatusRepositoryTest {
     // Saves one trip lasting 10 minutes, then sets its status as if the state engine had changed it
     private void save(ServiceDay day, long version, String tripId, String startTime, String status) {
         int start = LocalTime.parse(startTime).toSecondOfDay();
-        PlannedTrip trip = new PlannedTrip(tripId, "11", "11", "To C", 0, start, start + 600, 3);
+        PlannedTrip trip = new PlannedTrip(tripId, "11", "11", "To C", 0, start, start + 600, 3, null, null);
         repository.insertScheduled(day, version, List.of(trip));
         jdbcTemplate.update("UPDATE trip_statuses SET status = ? WHERE service_date = ? AND trip_id = ?",
                 status, day.date(), tripId);
@@ -171,5 +193,10 @@ class TripStatusRepositoryTest {
     private String statusOf(String tripId) {
         return jdbcTemplate.queryForObject(
                 "SELECT status FROM trip_statuses WHERE trip_id = ?", String.class, tripId);
+    }
+
+    private Map<String, Object> lastStopOf(String tripId) {
+        return jdbcTemplate.queryForMap(
+                "SELECT last_stop_lat, last_stop_lon FROM trip_statuses WHERE trip_id = ?", tripId);
     }
 }

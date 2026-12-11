@@ -22,8 +22,8 @@ class PlannedTripRepositoryTest {
     private static final Path TINY_FEED = Path.of("src/test/resources/gtfs/tiny");
 
     // The two trips in the tiny feed, as the repository should return them
-    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3);
-    private static final PlannedTrip T2 = new PlannedTrip("T2", "11", "11", "To C", 0, 89400, 91800, 3);
+    private static final PlannedTrip T1 = new PlannedTrip("T1", "11", "11", "To C", 0, 28800, 29400, 3, 45.42, -75.68);
+    private static final PlannedTrip T2 = new PlannedTrip("T2", "11", "11", "To C", 0, 89400, 91800, 3, 45.42, -75.68);
 
     @Autowired
     private GtfsScheduleImporter importer;

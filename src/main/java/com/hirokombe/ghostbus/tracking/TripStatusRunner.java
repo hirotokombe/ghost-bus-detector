@@ -39,6 +39,7 @@ public class TripStatusRunner {
     private final TransactionTemplate transaction;
     private final ZoneId zone;
     private final Duration lookback;
+    private final ArrivalLimits arrival;
 
     public TripStatusRunner(SightingRepository sightings,
                             TripFactsRepository trips,
@@ -46,7 +47,8 @@ public class TripStatusRunner {
                             TripStatusRules rules,
                             PlatformTransactionManager transactionManager,
                             @Value("${ghostbus.time-zone}") String timeZone,
-                            @Value("${ghostbus.runner.lookback}") Duration lookback) {
+                            @Value("${ghostbus.runner.lookback}") Duration lookback,
+                            ArrivalLimits arrival) {
         this.sightings = sightings;
         this.trips = trips;
         this.feedHealth = feedHealth;
@@ -54,6 +56,7 @@ public class TripStatusRunner {
         this.transaction = new TransactionTemplate(transactionManager);
         this.zone = ZoneId.of(timeZone);
         this.lookback = lookback;
+        this.arrival = arrival;
     }
 
     // Returns how many trips changed status
@@ -61,11 +64,13 @@ public class TripStatusRunner {
         long start = System.nanoTime();
         Instant since = (lastRunAt == null) ? now.minus(CATCH_UP) : lastRunAt.minus(lookback);
         Integer changed = transaction.execute(status -> {
+            LocalDate yesterday = LocalDate.ofInstant(now, zone).minusDays(1);   // after-midnight trips
             int newSightings = sightings.mergeVehicleSightings(since)
                     + sightings.mergeAddedTripSightings(since, zone);
+            // After the other sightings, so only trips still never seen are checked
+            int arrived = sightings.mergeArrivalSightings(yesterday, since, arrival);
             int furtherAlong = sightings.mergeNextStops(since);
             FeedHealth feed = feedHealth.current(now);
-            LocalDate yesterday = LocalDate.ofInstant(now, zone).minusDays(1);   // after-midnight trips
             List<UnfinishedTrip> unfinished = trips.findUnfinished(yesterday, since);
 
             List<StatusChange> changes = new ArrayList<>();
@@ -77,10 +82,10 @@ public class TripStatusRunner {
             }
             trips.saveStatuses(changes, now);
 
-            log.info("Decided {} trips in {} ms: {} changed {}; {} with new sightings, {} further along; "
-                            + "feed healthy since {}",
+            log.info("Decided {} trips in {} ms: {} changed {}; {} with new sightings, {} seen arriving, "
+                            + "{} further along; feed healthy since {}",
                     unfinished.size(), millisSince(start), changes.size(), countByStatus(changes),
-                    newSightings, furtherAlong, feed.healthySince());
+                    newSightings, arrived, furtherAlong, feed.healthySince());
             return changes.size();
         });
         lastRunAt = now;   // only reached if the transaction committed

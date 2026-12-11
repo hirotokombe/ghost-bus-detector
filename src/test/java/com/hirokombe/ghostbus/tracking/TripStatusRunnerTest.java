@@ -61,7 +61,7 @@ class TripStatusRunnerTest {
 
         when(feedHealth.current(any(Instant.class))).thenReturn(new FeedHealth(est("2026-12-01T07:00")));
         runner = new TripStatusRunner(sightings, trips, feedHealth, rules, transactionManager,
-                "America/Toronto", Duration.ofMinutes(5));
+                "America/Toronto", Duration.ofMinutes(5), new ArrivalLimits(Duration.ofMinutes(15), 0.3, 1.0));
     }
 
     // NEVER SEEN
@@ -174,6 +174,29 @@ class TripStatusRunnerTest {
     }
 
     @Test
+    void namedBusReachingTheLastStopUnderAnotherTripsIdCompletes() {
+        tripUpdate("T1", "4001", null, "SCHEDULED", "2026-12-01T08:01");   // OC Transpo names bus 4001 for T1
+        busAt("T9", "4001", "2026-12-01T08:00", 45.41, -75.69);           // still on its previous trip, at stop B
+        busAt("T9", "4001", "2026-12-01T08:09", 45.42, -75.68);           // at stop C, T1's last stop
+
+        runner.run(est("2026-12-01T08:30"));   // T1 ended at 8:10, feed healthy since 7:00
+
+        assertEquals("COMPLETED", statusOf("T1"));   // without the arrival sighting: GHOST
+        assertEquals(est("2026-12-01T08:09"), lastSeenOf("T1"));
+    }
+
+    @Test
+    void namedBusParkedAtTheLastStopStillLeavesAGhost() {
+        tripUpdate("T1", "4001", null, "SCHEDULED", "2026-12-01T08:01");
+        busAt("T9", "4001", "2026-12-01T08:00", 45.42, -75.68);           // at stop C all along
+        busAt("T9", "4001", "2026-12-01T08:09", 45.42, -75.68);
+
+        runner.run(est("2026-12-01T08:30"));
+
+        assertEquals("GHOST", statusOf("T1"));
+    }
+
+    @Test
     void quietNearTheEndCompletes() {
         pretendT1HasStops(40);
         busReport("T1", "4001", "2026-12-01T08:02");
@@ -233,6 +256,15 @@ class TripStatusRunnerTest {
                 INSERT INTO vehicle_observations (received_at, vehicle_timestamp, vehicle_id, trip_id, start_date)
                 VALUES (?, ?, ?, ?, ?)""",
                 utc(est(time).plusSeconds(20)), utc(est(time)), busId, tripId, DEC_1.date());
+    }
+
+    // Bus position on Dec 1 at this time, reporting tripId; received 20 s later
+    private void busAt(String tripId, String busId, String time, double lat, double lon) {
+        jdbcTemplate.update("""
+                INSERT INTO vehicle_observations (received_at, vehicle_timestamp, vehicle_id, trip_id, start_date,
+                                                  latitude, longitude)
+                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                utc(est(time).plusSeconds(20)), utc(est(time)), busId, tripId, DEC_1.date(), lat, lon);
     }
 
     private void tripUpdate(String tripId, String busId, Integer nextStop, String relationship, String receivedTime) {

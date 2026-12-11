@@ -56,6 +56,10 @@ ghostbus:
     initial-delay: PT45S
     interval: PT30S
     lookback: PT5M
+    arrival:                # a never-seen trip counts as seen when the bus named for it reached its last stop
+      after-end: PT15M      # up to this long after the scheduled end
+      radius-km: 0.3        # this close to the last stop counts as arrived
+      min-km-away: 1.0      # the bus must have been at least this far away before (not parked there)
 
   retention:
     enabled: true
@@ -66,4 +70,3 @@ ghostbus:
 server:
   compression:
     enabled: true   # gzip JSON responses over 2 kB (the missing-trips list is ~420 kB)
-

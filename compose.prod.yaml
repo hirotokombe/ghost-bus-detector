@@ -27,7 +27,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/ghostbus?reWriteBatchedInserts=true
       DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       OCTRANSPO_API_KEY: ${OCTRANSPO_API_KEY:?set OCTRANSPO_API_KEY}
-      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60
     mem_limit: 1g
     ports:
       - "127.0.0.1:8080:8080"

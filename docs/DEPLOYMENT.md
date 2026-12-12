@@ -287,6 +287,16 @@ Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, 
 
 - **Fix (Dec 10, 10:40 p.m.):** `mem_limit: 1536m`, `-XX:MaxRAMPercentage=60` (heap up to about 920 MB, about 600 MB for the rest). Check: `sudo dmesg -T | grep -c "Killed process"` stays at 2.
 
+**Checked again Dec 11, 12:10 p.m.:**
+- **Memory fix held through a real schedule import.** The server imported OC Transpo's new schedule `S1000532--` (valid Dec 11 to Jan 23; 4,175,634 stop times, about 20% more than `S1000531--`) at 4:43 a.m., and the kill count is still **2**.
+- **First feed gap not caused by us:** the trip-updates feed answered **HTTP 400 six times in a row**, 3:54:57 to 3:57:28 a.m., so there was no successful trip-updates poll for **3 min 31 s** (3:54:27 to 3:57:58). Vehicle positions had no gap, and nothing was killed, so the app kept running and OC Transpo's API was refusing requests. Because health needs both feeds no more than 3 minutes old, "healthy since" restarted at 3:58:28 a.m. Trips whose whole run overlapped those minutes stay "not judged"; at 4 a.m. few buses run.
+- **Deploy with V7 (12:06 p.m.):** image rebuilt in 41 s (Maven 35.4 s with cached dependencies); migration applied in 27 ms. "Healthy since" stayed at 3:58:28 a.m. (the restart gap was under 3 minutes). Dec 10 and Dec 11 rows were planned before V7, so they have no last-stop coordinates; Sat Dec 12 is the first full day with them (to confirm).
+
+**Checked Dec 12, about 11 a.m.:**
+- Two more trip-updates gaps, vehicle positions unaffected, kill count still 2: **1:29:24 to 1:31:55 a.m.** (2 min 31 s, under the 3-minute health limit) and **9:12:56 to 9:18:31 a.m.** (5 min 35 s), so "healthy since" restarted at 9:19 a.m. Whether these were HTTP 400s again is to confirm (`feed_polls.http_status`).
+- Sat Dec 12 is the first day planned with last-stop coordinates: 4,723 of 4,723 trips.
+- The arrival check first read both raw tables in full once trips had locations (runner 1.7–2.5 s per run); fixed the same morning by limiting the reads to recent rows (statement 10 ms, runner about 0.6 s). Details in `claude/HANDOFF.md` → stale-trip-ID fix, step 4b.
+
 ## 5. First findings: ghosts on fully watched weekdays
 
 | Day | Bus trips | Flagged `GHOST` | Vanished | Cancelled (announced) | Completed |
@@ -306,7 +316,7 @@ Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, 
 
 - **Confirmed ghosts: about 21 on Tue Dec 8 and 14 on Wed Dec 9** (0.3% and 0.2% of bus trips). The app flags 35 a day; about half are the stale-ID pattern.
 - **The stale-ID pattern:** route 45 (Wed 9:00–9:35 p.m.): bus 4838 reported the 8:35 p.m. trip for four short runs; route 58 (Tue 6:26–7:25 p.m.): bus 4700 reported the 5:32 p.m. trip for an hour; route 34 (Tue 9:08 and 9:36 p.m.): bus 4657 still reported its previous trip on **route 39** (an interlined block). One case (route 51, Tue 6:34 a.m.) was a bus on an added trip (`-1082007003`) that the matching rule didn't pair.
-- **Possible fix (not built):** treat a never-seen trip as run when the trip-updates feed names a bus for it **and** that bus reports a position within about 0.3 km of the trip's last stop between its start and end + 15 minutes. On these two days that rule would clear the 33 false ghosts and keep all 35 real ones; the two unclear ones would need a decision.
+- **Possible fix (being built since Dec 11; step 2, the last stop's coordinates in `trip_statuses`, deployed Dec 11):** treat a never-seen trip as run when the trip-updates feed names a bus for it **and** that bus reports a position within about 0.3 km of the trip's last stop between its start and end + 15 minutes. On these two days that rule would clear the 33 false ghosts and keep all 35 real ones; the two unclear ones would need a decision.
 - Cancellations were much higher than expected (140 and 235 a day; prediction 20–60).
 - Queries used: see `claude/HANDOFF.md` → how-tos.
 

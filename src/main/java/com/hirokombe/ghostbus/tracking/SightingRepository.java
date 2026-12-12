@@ -91,30 +91,41 @@ public class SightingRepository {
     // A trip never seen under its own ID counts as seen when the bus OC Transpo named for it (between its start and
     // end + after_end) came within radius_km of its last stop from its halfway point on, having been at least
     // min_km_away before. The bus kept reporting its previous trip's ID. One bus per trip: the first to arrive.
+    // Only trips past their halfway point are checked, and the raw tables are read only from the earliest such
+    // trip's start to now, so the received_at indexes are used instead of reading whole tables.
     private static final String MERGE_ARRIVAL_SIGHTINGS = """
             WITH params AS (
                 SELECT CAST(? AS DATE)             AS from_date,
                        CAST(? AS TIMESTAMPTZ)      AS since,
+                       CAST(? AS TIMESTAMPTZ)      AS now_at,
                        ? * INTERVAL '1 second'     AS after_end,
                        CAST(? AS DOUBLE PRECISION) AS radius_km,
                        CAST(? AS DOUBLE PRECISION) AS min_km_away
             ),
-            candidates AS (
-                SELECT DISTINCT ts.service_date, ts.trip_id, ts.scheduled_start, ts.scheduled_end,
-                                ts.scheduled_end + p.after_end AS window_end,
-                                ts.last_stop_lat, ts.last_stop_lon, u.vehicle_id
+            due AS (
+                SELECT ts.service_date, ts.trip_id, ts.scheduled_start, ts.scheduled_end,
+                       ts.scheduled_start + (ts.scheduled_end - ts.scheduled_start) / 2 AS halfway,
+                       ts.scheduled_end + p.after_end AS window_end,
+                       ts.last_stop_lat, ts.last_stop_lon
                 FROM trip_statuses ts
                 CROSS JOIN params p
-                JOIN trip_update_observations u
-                  ON u.start_date = ts.service_date
-                 AND u.trip_id = ts.trip_id
-                 AND u.vehicle_id IS NOT NULL
-                 AND u.received_at BETWEEN ts.scheduled_start AND ts.scheduled_end + p.after_end
                 WHERE ts.service_date >= p.from_date
                   AND ts.first_seen_at IS NULL
                   AND ts.last_stop_lat IS NOT NULL
                   AND ts.last_stop_lon IS NOT NULL
                   AND ts.scheduled_end + p.after_end >= p.since
+                  AND ts.scheduled_start + (ts.scheduled_end - ts.scheduled_start) / 2 <= p.now_at
+            ),
+            candidates AS (
+                SELECT DISTINCT d.service_date, d.trip_id, d.scheduled_start, d.halfway, d.window_end,
+                                d.last_stop_lat, d.last_stop_lon, u.vehicle_id
+                FROM due d
+                JOIN trip_update_observations u
+                  ON u.start_date = d.service_date
+                 AND u.trip_id = d.trip_id
+                 AND u.vehicle_id IS NOT NULL
+                 AND u.received_at BETWEEN d.scheduled_start AND d.window_end
+                WHERE u.received_at BETWEEN (SELECT MIN(scheduled_start) FROM due) AND (SELECT now_at FROM params)
             ),
             positions AS (
                 SELECT c.service_date, c.trip_id, c.vehicle_id,
@@ -127,6 +138,7 @@ public class SightingRepository {
                  AND v.received_at BETWEEN c.scheduled_start AND c.window_end
                  AND v.latitude IS NOT NULL
                  AND v.longitude IS NOT NULL
+                WHERE v.received_at BETWEEN (SELECT MIN(scheduled_start) FROM candidates) AND (SELECT now_at FROM params)
             ),
             arrivals AS (
                 SELECT c.service_date, c.trip_id, c.vehicle_id, MIN(pos.seen_at) AS arrived_at
@@ -135,7 +147,7 @@ public class SightingRepository {
                 JOIN positions pos
                   ON pos.service_date = c.service_date AND pos.trip_id = c.trip_id AND pos.vehicle_id = c.vehicle_id
                 WHERE pos.km <= p.radius_km
-                  AND pos.seen_at >= c.scheduled_start + (c.scheduled_end - c.scheduled_start) / 2
+                  AND pos.seen_at >= c.halfway
                 GROUP BY c.service_date, c.trip_id, c.vehicle_id
             ),
             came_from AS (
@@ -187,10 +199,11 @@ public class SightingRepository {
     }
 
     // Returns how many never-seen trips counted as seen because the bus named for them reached their last stop
-    public int mergeArrivalSightings(LocalDate fromDate, Instant since, ArrivalLimits limits) {
+    public int mergeArrivalSightings(LocalDate fromDate, Instant since, Instant now, ArrivalLimits limits) {
         return jdbcTemplate.update(MERGE_ARRIVAL_SIGHTINGS,
                 fromDate,
                 since.atOffset(ZoneOffset.UTC),
+                now.atOffset(ZoneOffset.UTC),
                 limits.afterEnd().toSeconds(),
                 limits.radiusKm(),
                 limits.minKmAway());

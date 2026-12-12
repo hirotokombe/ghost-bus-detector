@@ -32,6 +32,7 @@ class ArrivalSightingTest {
     private static final Path FIXTURES = Path.of("src/test/resources/fixtures/stale-trip-id");
     private static final LocalDate DEC_8 = LocalDate.of(2026, 12, 8);
     private static final Instant FIRST_RUN = Instant.parse("2026-12-08T12:00:00Z");   // before every trip's window
+    private static final Instant NOW = Instant.parse("2026-12-10T06:00:00Z");         // after every trip's window
     private static final ArrivalLimits LIMITS = new ArrivalLimits(Duration.ofMinutes(15), 0.3, 1.0);
 
     private static final String ROUTE_45 = "14274040";   // Wed Dec 9, 9:00 → 9:05 p.m., last stop 4
@@ -80,7 +81,7 @@ class ArrivalSightingTest {
 
     @Test
     void staleIdTripCountsAsSeenWhenItsBusReachedTheLastStop() {
-        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS);
+        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS);
 
         // 9:04:51 p.m.: the first position within 0.3 km (0.17 km), after the 9:02:30 halfway point
         assertEquals(Instant.parse("2026-12-10T02:04:51Z"), instantOf(ROUTE_45, "first_seen_at"));
@@ -91,7 +92,7 @@ class ArrivalSightingTest {
 
     @Test
     void aBusStillReportingAnotherRoutesTripCounts() {
-        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS);
+        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS);
 
         // 9:43:58 p.m.: 8 minutes after the scheduled end, while reporting route 39's trip 6014110
         assertEquals(Instant.parse("2026-12-09T02:43:58Z"), instantOf(ROUTE_34, "first_seen_at"));
@@ -101,22 +102,22 @@ class ArrivalSightingTest {
 
     @Test
     void aNamedBusThatNeverReportedLeavesTheTripUnseen() {
-        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS);
+        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS);
 
         assertNull(instantOf(ROUTE_39, "first_seen_at"));
     }
 
     @Test
     void aBusParkedAtTheLastStopLeavesTheTripUnseen() {
-        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS);
+        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS);
 
         assertNull(instantOf(ROUTE_8, "first_seen_at"));   // 0.01 km away, but never 1 km away before
     }
 
     @Test
     void returnsHowManyTripsWereSeenAndRunningAgainChangesNothing() {
-        assertEquals(2, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS));
-        assertEquals(0, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS));
+        assertEquals(2, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS));
+        assertEquals(0, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS));
     }
 
     // WHICH TRIPS ARE LOOKED AT
@@ -127,7 +128,7 @@ class ArrivalSightingTest {
                 UPDATE trip_statuses SET first_seen_at = ?, last_seen_at = ?, last_vehicle_id = '9999'
                 WHERE trip_id = ?""", utc("2026-12-10T02:01:00Z"), utc("2026-12-10T02:01:00Z"), ROUTE_45);
 
-        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS);
+        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS);
 
         assertEquals("9999", textOf(ROUTE_45, "last_vehicle_id"));
         assertEquals(Instant.parse("2026-12-10T02:01:00Z"), instantOf(ROUTE_45, "first_seen_at"));
@@ -138,7 +139,7 @@ class ArrivalSightingTest {
         // Route 45's window closed at 9:20 p.m. (end 9:05 + 15 min); a run reading from 9:21 p.m. no longer looks
         Instant since = Instant.parse("2026-12-10T02:21:00Z");
 
-        assertEquals(0, repository.mergeArrivalSightings(DEC_8, since, LIMITS));
+        assertEquals(0, repository.mergeArrivalSightings(DEC_8, since, NOW, LIMITS));
         assertNull(instantOf(ROUTE_45, "first_seen_at"));
     }
 
@@ -147,17 +148,27 @@ class ArrivalSightingTest {
         jdbcTemplate.update("UPDATE trip_statuses SET last_stop_lat = NULL, last_stop_lon = NULL WHERE trip_id = ?",
                 ROUTE_45);
 
-        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS);
+        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS);
 
         assertNull(instantOf(ROUTE_45, "first_seen_at"));
     }
 
     @Test
     void earlierServiceDatesAreSkipped() {
-        assertEquals(1, repository.mergeArrivalSightings(LocalDate.of(2026, 12, 9), FIRST_RUN, LIMITS));
+        assertEquals(1, repository.mergeArrivalSightings(LocalDate.of(2026, 12, 9), FIRST_RUN, NOW, LIMITS));
 
         assertNull(instantOf(ROUTE_34, "first_seen_at"));   // Tuesday's trip
         assertEquals("4838", textOf(ROUTE_45, "last_vehicle_id"));
+    }
+
+    @Test
+    void aTripIsCheckedOnlyOnceItsHalfwayPointHasPassed() {
+        // 9:02 p.m.: route 45 (9:00 → 9:05 p.m.) reaches its halfway point at 9:02:30
+        Instant now = Instant.parse("2026-12-10T02:02:00Z");
+
+        assertEquals(1, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, now, LIMITS));   // Tuesday's route 34
+
+        assertNull(instantOf(ROUTE_45, "first_seen_at"));
     }
 
     @Test
@@ -168,7 +179,7 @@ class ArrivalSightingTest {
                 WHERE trip_id = ? AND received_at >= (SELECT scheduled_start FROM trip_statuses WHERE trip_id = ?)""",
                 ROUTE_45, ROUTE_45);
 
-        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, LIMITS);
+        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS);
 
         assertNull(instantOf(ROUTE_45, "first_seen_at"));
     }
@@ -177,7 +188,7 @@ class ArrivalSightingTest {
 
     @Test
     void aSmallerRadiusFindsTheBusLaterAndCloser() {
-        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, new ArrivalLimits(Duration.ofMinutes(15), 0.1, 1.0));
+        repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, new ArrivalLimits(Duration.ofMinutes(15), 0.1, 1.0));
 
         // 9:05:37 p.m., 0.00 km, instead of 9:04:51 p.m. at 0.17 km
         assertEquals(Instant.parse("2026-12-10T02:05:37Z"), instantOf(ROUTE_45, "first_seen_at"));
@@ -186,7 +197,7 @@ class ArrivalSightingTest {
     @Test
     void aBusThatCameFromCloserThanTheMinimumDoesNotCount() {
         // Bus 4838 was at most 1.58 km away before arriving; bus 4657 6.98 km
-        assertEquals(1, repository.mergeArrivalSightings(DEC_8, FIRST_RUN,
+        assertEquals(1, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW,
                 new ArrivalLimits(Duration.ofMinutes(15), 0.3, 2.0)));
 
         assertNull(instantOf(ROUTE_45, "first_seen_at"));

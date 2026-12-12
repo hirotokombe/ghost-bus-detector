@@ -68,7 +68,7 @@ public class TripStatusRunner {
             int newSightings = sightings.mergeVehicleSightings(since)
                     + sightings.mergeAddedTripSightings(since, zone);
             // After the other sightings, so only trips still never seen are checked
-            int arrived = sightings.mergeArrivalSightings(yesterday, since, arrival);
+            int arrived = sightings.mergeArrivalSightings(yesterday, since, now, arrival);
             int furtherAlong = sightings.mergeNextStops(since);
             FeedHealth feed = feedHealth.current(now);
             List<UnfinishedTrip> unfinished = trips.findUnfinished(yesterday, since);

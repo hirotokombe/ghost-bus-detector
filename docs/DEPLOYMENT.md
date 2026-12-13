@@ -297,6 +297,11 @@ Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, 
 - Sat Dec 12 is the first day planned with last-stop coordinates: 4,723 of 4,723 trips.
 - The arrival check first read both raw tables in full once trips had locations (runner 1.7–2.5 s per run); fixed the same morning by limiting the reads to recent rows (statement 10 ms, runner about 0.6 s). Details in `claude/HANDOFF.md` → stale-trip-ID fix, step 4b.
 
+**Checked Dec 12, about 9 p.m.:**
+- Statuses for Sat Dec 12 add up to the 4,723 planned trips: 3,708 `COMPLETED`, 647 `SCHEDULED` (still to run), 268 `TRACKED`, 60 `CANCELLED`, 17 `VANISHED`, 11 `DUE`, **10 `GHOST`**, 2 `MISSING`.
+- Runner runs during the afternoon and evening: 136–175 ms.
+- The arrival check marked **6 trips** as seen (one per log line, "1 seen arriving"). Hand-checked: **1 right, 1 wrong, 4 should have been skipped** (section 5). Fixed and deployed at 9:33 p.m. (commit `Skip cancelled trips and arrivals that belong to another trip`, 281 tests); first run after the restart 2,092 ms (12 h catch-up, "0 seen arriving"), then 216 ms.
+
 ## 5. First findings: ghosts on fully watched weekdays
 
 | Day | Bus trips | Flagged `GHOST` | Vanished | Cancelled (announced) | Completed |
@@ -316,7 +321,12 @@ Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, 
 
 - **Confirmed ghosts: about 21 on Tue Dec 8 and 14 on Wed Dec 9** (0.3% and 0.2% of bus trips). The app flags 35 a day; about half are the stale-ID pattern.
 - **The stale-ID pattern:** route 45 (Wed 9:00–9:35 p.m.): bus 4838 reported the 8:35 p.m. trip for four short runs; route 58 (Tue 6:26–7:25 p.m.): bus 4700 reported the 5:32 p.m. trip for an hour; route 34 (Tue 9:08 and 9:36 p.m.): bus 4657 still reported its previous trip on **route 39** (an interlined block). One case (route 51, Tue 6:34 a.m.) was a bus on an added trip (`-1082007003`) that the matching rule didn't pair.
-- **Possible fix (being built since Dec 11; step 2, the last stop's coordinates in `trip_statuses`, deployed Dec 11):** treat a never-seen trip as run when the trip-updates feed names a bus for it **and** that bus reports a position within about 0.3 km of the trip's last stop between its start and end + 15 minutes. On these two days that rule would clear the 33 false ghosts and keep all 35 real ones; the two unclear ones would need a decision.
+- **The fix (deployed Dec 11–12):** treat a never-seen trip as run when the trip-updates feed names a bus for it **and** that bus reports a position within about 0.3 km of the trip's last stop between its halfway point and end + 15 minutes, having been at least 1 km away before. On Dec 8–9 that rule would clear the 33 false ghosts and keep all 35 real ones; the two unclear ones would need a decision.
+- **First day with the fix (Sat Dec 12), checked by hand at 9 p.m.:** it marked 6 trips as seen.
+    - **Right (1):** route 75, 8:06 p.m. (`4436070`): bus 6675 waited at Barrhaven Centre until 8:06, drove in steadily (15.2 → 0 km) and reached Tunney's Pasture at about 8:44 (scheduled end 8:48), reporting its old trip `3562070` the whole way. The stale-ID case the fix was built for.
+    - **Wrong (1):** route 12, 7:10 p.m. (`14339070`): bus 6690 was finishing **another trip that ends at the same stop** (`13916070`, route 12, 5:40 → 6:20 p.m., an hour late) and sat at Blair from 7:21 to 7:31. It was already named for its next trip, so at the halfway point (7:29:30) the fix counted it. The bus then drove to Parliament and ran the trip under its own ID from 7:39, so the final verdict (`COMPLETED`) happened to be right.
+    - **Should have been skipped (4):** routes 10, 75, 11 and 12 (1:35, 2:45, 4:42 and 5:44 p.m.) were already `CANCELLED` 13 to 54 minutes before they were marked. Their status didn't change (the runner never re-judges a cancelled trip), but their sighting columns are now filled; left as they are.
+    - **Fix (deployed 9:33 p.m.):** the check skips `CANCELLED` trips, and ignores a position if the trip the bus is reporting at that moment also ends within 0.3 km of this trip's last stop. Checked on today's six: route 12's reported trip ends 0.00 km away (skipped), route 75's 15.24 km away (kept). Where it errs, it errs safe: on a loop route a real stale-ID trip can be skipped and stays a ghost, as before the fix.
 - Cancellations were much higher than expected (140 and 235 a day; prediction 20–60).
 - Queries used: see `claude/HANDOFF.md` → how-tos.
 

@@ -184,6 +184,37 @@ class ArrivalSightingTest {
         assertNull(instantOf(ROUTE_45, "first_seen_at"));
     }
 
+    @Test
+    void aCancelledTripIsSkipped() {
+        jdbcTemplate.update("UPDATE trip_statuses SET status = 'CANCELLED' WHERE trip_id = ?", ROUTE_45);
+
+        assertEquals(1, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS));   // route 34 only
+
+        assertNull(instantOf(ROUTE_45, "first_seen_at"));
+    }
+
+    // WHAT THE BUS WAS REPORTING
+
+    @Test
+    void aBusFinishingAnotherTripThatEndsAtTheSameStopDoesNotCount() {
+        // Like route 12 on Dec 12: the trip bus 4838 reported (23131040) also ends at route 45's last stop
+        finishedTrip("2026-12-09", "23131040", 45.402927, -75.649523);
+
+        assertEquals(1, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS));   // route 34 only
+
+        assertNull(instantOf(ROUTE_45, "first_seen_at"));
+    }
+
+    @Test
+    void aBusWhoseReportedTripEndedElsewhereStillCounts() {
+        // Like route 75 on Dec 12: 23131040 ended where bus 4838 started, 1.58 km from route 45's last stop
+        finishedTrip("2026-12-09", "23131040", 45.412167, -75.664818);
+
+        assertEquals(2, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS));
+
+        assertEquals("4838", textOf(ROUTE_45, "last_vehicle_id"));
+    }
+
     // THE LIMITS
 
     @Test
@@ -205,6 +236,18 @@ class ArrivalSightingTest {
     }
 
     // HELPERS
+
+    // A trip the bus finished before (8:20 → 8:55 p.m. Dec 9), ending at the given place
+    private void finishedTrip(String serviceDate, String tripId, double lastStopLat, double lastStopLon) {
+        jdbcTemplate.update("""
+                INSERT INTO trip_statuses (service_date, trip_id, feed_version_id, route_id, route_short_name,
+                                           scheduled_start, scheduled_end, last_stop_sequence, status,
+                                           first_seen_at, last_seen_at, last_stop_lat, last_stop_lon)
+                SELECT CAST(? AS DATE), ?, id, '45', '45',
+                       TIMESTAMPTZ '2026-12-10 01:20:00+00', TIMESTAMPTZ '2026-12-10 01:55:00+00', 9, 'COMPLETED',
+                       TIMESTAMPTZ '2026-12-10 01:20:00+00', TIMESTAMPTZ '2026-12-10 01:55:00+00', ?, ?
+                FROM feed_versions""", serviceDate, tripId, lastStopLat, lastStopLon);
+    }
 
     // The CSV's rows without its header; no value contains a comma
     private static List<String[]> rows(String fileName) throws IOException {

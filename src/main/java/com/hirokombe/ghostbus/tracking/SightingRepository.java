@@ -91,6 +91,8 @@ public class SightingRepository {
     // A trip never seen under its own ID counts as seen when the bus OC Transpo named for it (between its start and
     // end + after_end) came within radius_km of its last stop from its halfway point on, having been at least
     // min_km_away before. The bus kept reporting its previous trip's ID. One bus per trip: the first to arrive.
+    // Cancelled trips are skipped, and so is a position whose reported trip also ends within radius_km of this
+    // last stop: that bus is finishing the other trip, not this one (route 12, Dec 12, DEPLOYMENT.md section 5).
     // Only trips past their halfway point are checked, and the raw tables are read only from the earliest such
     // trip's start to now, so the received_at indexes are used instead of reading whole tables.
     private static final String MERGE_ARRIVAL_SIGHTINGS = """
@@ -111,6 +113,7 @@ public class SightingRepository {
                 CROSS JOIN params p
                 WHERE ts.service_date >= p.from_date
                   AND ts.first_seen_at IS NULL
+                  AND ts.status <> 'CANCELLED'
                   AND ts.last_stop_lat IS NOT NULL
                   AND ts.last_stop_lon IS NOT NULL
                   AND ts.scheduled_end + p.after_end >= p.since
@@ -130,6 +133,7 @@ public class SightingRepository {
             positions AS (
                 SELECT c.service_date, c.trip_id, c.vehicle_id,
                        COALESCE(v.vehicle_timestamp, v.received_at) AS seen_at,
+                       v.trip_id AS reported_trip_id, v.start_date AS reported_start_date,
                        SQRT(POWER((v.latitude - c.last_stop_lat) * 111.2, 2)
                           + POWER((v.longitude - c.last_stop_lon) * 111.2 * COS(RADIANS(c.last_stop_lat)), 2)) AS km
                 FROM candidates c
@@ -148,6 +152,14 @@ public class SightingRepository {
                   ON pos.service_date = c.service_date AND pos.trip_id = c.trip_id AND pos.vehicle_id = c.vehicle_id
                 WHERE pos.km <= p.radius_km
                   AND pos.seen_at >= c.halfway
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM trip_statuses other
+                      WHERE other.service_date = pos.reported_start_date
+                        AND other.trip_id = pos.reported_trip_id
+                        AND SQRT(POWER((other.last_stop_lat - c.last_stop_lat) * 111.2, 2)
+                               + POWER((other.last_stop_lon - c.last_stop_lon) * 111.2
+                                       * COS(RADIANS(c.last_stop_lat)), 2)) <= p.radius_km)
                 GROUP BY c.service_date, c.trip_id, c.vehicle_id
             ),
             came_from AS (

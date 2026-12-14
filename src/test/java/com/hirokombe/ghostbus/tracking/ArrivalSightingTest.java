@@ -215,6 +215,28 @@ class ArrivalSightingTest {
         assertEquals("4838", textOf(ROUTE_45, "last_vehicle_id"));
     }
 
+    @Test
+    void aBusBackAtTheOtherTripsEndAfterLeavingItStillCounts() {
+        // Like route 56 on Dec 13: bus 4838 already stood at 23131040's end at 8:50 p.m. reporting it, was
+        // 1.58 km away at 9:00, then came back for route 45. The other trip was over; this is a later trip.
+        finishedTrip("2026-12-09", "23131040", 45.402927, -75.649523);
+        bus4838At("2026-12-10 01:50:00+00", "23131040", 45.402927, -75.649523);
+
+        assertEquals(2, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS));
+
+        assertEquals("4838", textOf(ROUTE_45, "last_vehicle_id"));
+    }
+
+    @Test
+    void anEarlierVisitUnderAnotherTripIdDoesNotCount() {
+        finishedTrip("2026-12-09", "23131040", 45.402927, -75.649523);
+        bus4838At("2026-12-10 01:50:00+00", "22222222", 45.402927, -75.649523);
+
+        assertEquals(1, repository.mergeArrivalSightings(DEC_8, FIRST_RUN, NOW, LIMITS));   // route 34 only
+
+        assertNull(instantOf(ROUTE_45, "first_seen_at"));
+    }
+
     // THE LIMITS
 
     @Test
@@ -247,6 +269,15 @@ class ArrivalSightingTest {
                        TIMESTAMPTZ '2026-12-10 01:20:00+00', TIMESTAMPTZ '2026-12-10 01:55:00+00', 9, 'COMPLETED',
                        TIMESTAMPTZ '2026-12-10 01:20:00+00', TIMESTAMPTZ '2026-12-10 01:55:00+00', ?, ?
                 FROM feed_versions""", serviceDate, tripId, lastStopLat, lastStopLon);
+    }
+
+    // One extra position of bus 4838 (route 45, Dec 9 service)
+    private void bus4838At(String receivedAt, String tripId, double lat, double lon) {
+        jdbcTemplate.update("""
+                INSERT INTO vehicle_observations (received_at, vehicle_timestamp, vehicle_id, trip_id, route_id,
+                                                  start_date, latitude, longitude)
+                VALUES (CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), '4838', ?, '45', DATE '2026-12-09', ?, ?)""",
+                receivedAt, receivedAt, tripId, lat, lon);
     }
 
     // The CSV's rows without its header; no value contains a comma

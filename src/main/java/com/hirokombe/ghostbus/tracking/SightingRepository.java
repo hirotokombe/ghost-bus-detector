@@ -93,6 +93,8 @@ public class SightingRepository {
     // min_km_away before. The bus kept reporting its previous trip's ID. One bus per trip: the first to arrive.
     // Cancelled trips are skipped, and so is a position whose reported trip also ends within radius_km of this
     // last stop: that bus is finishing the other trip, not this one (route 12, Dec 12, DEPLOYMENT.md section 5).
+    // Unless the bus, still reporting that trip, had already been at its end and then min_km_away from it: the
+    // other trip was over, and this is a later trip back to the same stop (route 56 shuttle, Dec 13).
     // Only trips past their halfway point are checked, and the raw tables are read only from the earliest such
     // trip's start to now, so the received_at indexes are used instead of reading whole tables.
     private static final String MERGE_ARRIVAL_SIGHTINGS = """
@@ -159,7 +161,22 @@ public class SightingRepository {
                         AND other.trip_id = pos.reported_trip_id
                         AND SQRT(POWER((other.last_stop_lat - c.last_stop_lat) * 111.2, 2)
                                + POWER((other.last_stop_lon - c.last_stop_lon) * 111.2
-                                       * COS(RADIANS(c.last_stop_lat)), 2)) <= p.radius_km)
+                                       * COS(RADIANS(c.last_stop_lat)), 2)) <= p.radius_km
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM vehicle_observations earlier
+                            JOIN vehicle_observations away
+                              ON away.vehicle_id = earlier.vehicle_id
+                             AND away.received_at BETWEEN earlier.received_at AND pos.seen_at
+                            WHERE earlier.vehicle_id = pos.vehicle_id
+                              AND earlier.trip_id = pos.reported_trip_id
+                              AND earlier.received_at BETWEEN other.scheduled_start AND pos.seen_at
+                              AND SQRT(POWER((earlier.latitude - other.last_stop_lat) * 111.2, 2)
+                                     + POWER((earlier.longitude - other.last_stop_lon) * 111.2
+                                             * COS(RADIANS(other.last_stop_lat)), 2)) <= p.radius_km
+                              AND SQRT(POWER((away.latitude - other.last_stop_lat) * 111.2, 2)
+                                     + POWER((away.longitude - other.last_stop_lon) * 111.2
+                                             * COS(RADIANS(other.last_stop_lat)), 2)) >= p.min_km_away))
                 GROUP BY c.service_date, c.trip_id, c.vehicle_id
             ),
             came_from AS (

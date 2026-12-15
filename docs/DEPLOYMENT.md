@@ -222,7 +222,7 @@ final   eclipse-temurin:25-jre   app.jar only, run as user ghostbus (uid 10001) 
 | `${DB_PASSWORD:?…}`, `${OCTRANSPO_API_KEY:?…}` | Compose refuses to start without them: no weak defaults on a server |
 | `healthcheck` (`pg_isready`) + `depends_on: condition: service_healthy` | The app waits until Postgres accepts connections |
 | No `ports` on `db` | The database can't be reached from outside |
-| `mem_limit: 1g` + `-XX:MaxRAMPercentage=75` | Java may use up to 768 MB, room above the 385 MiB measured |
+| `mem_limit: 1g` + `-XX:MaxRAMPercentage=75` | Java may use up to 768 MB, room above the 385 MiB measured. Changed on the server: 60% from Dec 10, 1.5 GiB from Dec 15 (section 4.3) |
 | `name: ghostbus-prod` | Its own network and volume, separate from the dev database |
 
 - Secrets live in a git-ignored `.env` next to the file.
@@ -285,7 +285,8 @@ Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, 
 
 **The app was killed twice for memory.** The kernel log (`sudo dmesg -T`) shows `Memory cgroup out of memory: Killed process … (java)` on Dec 9 at 12:21 a.m. and 6:22 p.m. (Ottawa), at about 1,000 MiB. Docker restarted it within seconds (`restarts=2`), so the gap check didn't see it. Both came about 1 minute after a 6-hourly schedule *check*; no schedule was imported then (`feed_versions`: only Dec 7 and Dec 8, 12:19 a.m., `S1000531--`). The thread that hit the limit was an `HttpClient` worker, so the likely cause is the 50 MB zip download on top of a process already near the limit (to confirm). Java with `MaxRAMPercentage=75` uses up to 768 MB of heap plus about 250 MB of its own overhead, which is the whole 1 GiB.
 
-- **Fix (Dec 10, 10:40 p.m.):** `mem_limit: 1536m`, `-XX:MaxRAMPercentage=60` (heap up to about 920 MB, about 600 MB for the rest). Check: `sudo dmesg -T | grep -c "Killed process"` stays at 2.
+- **Fix (Dec 10, 10:40 p.m.):** `-XX:MaxRAMPercentage=60` (heap up to about 614 MB, about 410 MB for the rest of the 1 GiB). Check: `sudo dmesg -T | grep -c "Killed process"` stays at 2.
+- **Correction (Dec 15):** these docs said the Dec 10 fix also raised `mem_limit` to 1536m. It didn't: commit `d155d31` only changed 75 → 60, and the limit stayed **1 GiB until Dec 15** (see "Checked Dec 15" below).
 
 **Checked again Dec 11, 12:10 p.m.:**
 - **Memory fix held through a real schedule import.** The server imported OC Transpo's new schedule `S1000532--` (valid Dec 11 to Jan 23; 4,175,634 stop times, about 20% more than `S1000531--`) at 4:43 a.m., and the kill count is still **2**.
@@ -308,12 +309,19 @@ Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, 
 - **A health restart without a poll gap:** 8 trip-updates polls failed overnight (HTTP 400, 12:50 to 4:23 a.m.), and no stretch without a successful poll was over 3 minutes (longest: 12:49:30 to 12:51:31 a.m.), yet "healthy since" restarted at **1:55:25 a.m.** Health counts the feed's own timestamp, not our polls: no new trip-updates feed arrived for 2 min 30 s (1:52:54 to 1:55:25), and the one before was already about 40 s old when it arrived, so it was more than 3 minutes old. Gap checks must therefore look at `feed_timestamp` (each new timestamp's first download, its age then, and the time since the previous one), not only at failed polls.
 - Deploy of fix 3 (11:57 a.m., section 5): first run 2,604 ms (catch-up), then 601–640 ms on a Monday (about 4,900 trips). "With new sightings" alternates between 318 and 0 from one run to the next, because the vehicle feed changes about once a minute.
 
+**Checked Dec 15, about 10 a.m.:**
+- **Memory:** app **842 MiB of its 1 GiB limit** (82%), kill count still **2**: the 60% heap share alone held for 5 days, including the Dec 11 schedule import. The limit was still 1 GiB, not the 1.5 GiB these docs claimed.
+- **Raised to 1.5 GiB (Dec 15, about 10:40 a.m.):** `mem_limit: 1536m` (commit `Give the app 1.5 GiB on the server`), heap up to about 920 MB. The VM has 3.8 GiB and the database uses about 340 MiB. The image came from cache (build 1.9 s), and only the app restarted.
+- **First retention night that really deleted:** "Deleted 238625 vehicle rows and 768620 trip-update rows received before 2026-12-08T08:30Z in 30379 ms". About 1.0 M rows in 21 batches is about 1.4 s a batch, **10× the 142 ms measured on the laptop** (section 1.5). It's still fine for a 3:30 a.m. job, and later nights to watch.
+- **Mon Dec 14, final:** 7,446 trips = 7,273 `COMPLETED`, 128 `CANCELLED`, **24 `GHOST`** (all real, plus about 2 missed: section 5), 16 `VANISHED`, 4 `TRACKED`, 1 `MISSING`.
+
 ## 5. First findings: ghosts on fully watched weekdays
 
 | Day | Bus trips | Flagged `GHOST` | Vanished | Cancelled (announced) | Completed |
 | --- | --- | --- | --- | --- | --- |
 | Tue Dec 8 | 7,446 | 35 | 18 | 140 | 7,243 |
 | Wed Dec 9 | 7,438 | 35 | 21 | 235 | 7,131 |
+| Mon Dec 14 (with the fix) | 7,446 | 24 | 16 | 128 | 7,273 |
 
 **Every flagged ghost was checked by hand** (Dec 10) against OC Transpo's own trip-updates feed and the named bus's positions:
 
@@ -340,6 +348,18 @@ Azure for Students was activated on Dec 6 (US$143 credit, valid to Dec 6, 2027, 
   - **The fix marked 2 trips, both right:** route 111 at 10:20 p.m. (bus 4642 still reporting a route 116 trip that ended 0.02 km from this trip's first stop) and route 56 at 10:59 p.m. (bus 6477, the route 62 trip ended 0.08 km from its first stop).
   - **Confirmed ghosts: 20 of 4,063 trips (0.5%).**
 - **Fix 3 (deployed Dec 14, 11:57 a.m.):** the "finishing another trip" skip no longer applies when the bus, still reporting that trip, had already been at its end and then at least 1 km away: the other trip was over, and this is a later trip back to the same stop. Route 12 (Dec 12) is still skipped: bus 6690 reported `13916070` from 6:33 p.m. and first reached Blair at 7:21 p.m. Sunday's route 56 ghost stays (past days aren't rewritten).
+- **Mon Dec 14, the first full weekday with all three fixes, checked by hand on Dec 15:** 24 trips flagged `GHOST`, **all 24 real**.
+  - **19** never had a bus named in the trip-updates feed, again often in runs: route 12 at 4:02, 4:43 and 5:24 a.m.; five route 13 trips from 6:14 to 7:41 a.m.; three on route 14; two on route 44.
+  - **4** had a named bus that never came within 0.3 km of the last stop: route 56 at 10:59 a.m. (1.58 km), route 226 at 5:20 p.m. (4.30 km), route 153 at 5:30 p.m. (no positions), route 81 at 7:02 p.m. (8.67 km).
+  - **Route 138 at 8:05 a.m.** (`17723090`, St-Louis Residence → Place d'Orléans): bus 2190 was named, but it first reported at 8:38, 11 minutes after the trip's scheduled end, already standing at the trip's last stop. It then left the other way to run the 8:40 trip. The "at least 1 km away before" condition kept it from counting: right.
+  - **The fix marked 5 trips:** route 21 at 7:10 a.m. (right: bus 6609 still reporting a route 226 trip that ended 0.03 km from this trip's first stop); route 138 at 8:40 a.m. (right: bus 2190 left Place d'Orléans at 8:38 and reached St-Louis Residence at 9:01, scheduled 9:02, reporting two added trips); route 41 at 7:30 p.m. (probably right: bus 6522 drove in from 6.98 km under a route 25 trip); route 93 at 8:25 and 8:45 a.m. (probably right, below).
+  - **Route 93 (bus 6489), 2 missed ghosts:** the block has four trips between Leitrim and Bank / Rotary (7:52, 8:12, 8:25, 8:45 a.m.), but the bus first appeared at 8:10, standing at Leitrim and reporting the 7:52 trip (`1745090`). It left at 8:25:10, the 8:25 trip's start, and ran two trips on time while its trip IDs stayed two trips behind. So the 7:52 and 8:12 trips most likely never ran, but they show `COMPLETED` because the bus reported their IDs.
+  - **Confirmed ghosts: 24 flagged, all real, plus about 2 missed, so about 26 of 7,446 trips (0.35%).**
+- **Known limitation: stale IDs can hide a ghost.**
+  - A late bus that reports an earlier trip's ID makes that trip look run. Nothing in the trip-updates or vehicle feeds tells it apart from a real run.
+  - The Dec 12 skip is also checked one position at a time. At 8:47 bus 6489 reached Bank / Rotary reporting `1745090`, which ends there (skipped). At 8:48, still at the stop, it already reported `17717090`, which ends at Leitrim (allowed). A bus that switches its ID while standing at the stop gets through.
+  - Here that happened to give the right answer for our trip. On route 12 (Dec 12) the same pattern would give a wrong one.
+- **Idea for later: a first-stop rule.** Count a trip only if the named bus was near its **first** stop around its start and then reached its last stop. It fits every hand-checked case so far: route 12 skipped; routes 56, 75, 93 and 138 counted. It needs each trip's first-stop location saved (migration V8, the planner, the SQL and its tests).
 - Cancellations were much higher than expected (140 and 235 a day; prediction 20–60).
 - Queries used: see `claude/HANDOFF.md` → how-tos.
 
@@ -381,7 +401,7 @@ From measurements: the app used 385 MiB in a container, so it gets a 1 GB limit 
 Caddy runs as a third container in front of the app on ports 80 and 443 and gets and renews a Let's Encrypt certificate by itself. The app's own port is bound to the server's loopback address only, so the internet can reach it only through Caddy. The address uses sslip.io, a free DNS name that resolves to the server's IP, so no domain had to be bought.
 
 **How do you know the ghosts are real?**
-I checked every one flagged on two fully watched weekdays against independent evidence: whether OC Transpo's own trip-updates feed named a bus for the trip, and where that bus actually was. 35 of 70 had no bus at all or a bus that never reported or was kilometres away: real. 33 had a bus that reached the trip's last stop while still reporting its previous trip's ID: the trip ran, so those are false ghosts. The app's rule only trusts the trip ID, so it over-counts by about half; the fix is to also accept "the assigned bus reached this trip's last stop during its time".
+I checked every one flagged on two fully watched weekdays against independent evidence: whether OC Transpo's own trip-updates feed named a bus for the trip, and where that bus actually was. 35 of 70 had no bus at all or a bus that never reported or was kilometres away: real. 33 had a bus that reached the trip's last stop while still reporting its previous trip's ID: the trip ran, so those are false ghosts. The app's rule only trusts the trip ID, so it over-counts by about half; the fix is to also accept "the assigned bus reached this trip's last stop during its time". With the fix, Monday Dec 14 flagged 24, and all 24 were real when checked by hand. About 2 more were missed because a late bus reported earlier trips' IDs, which no feed can tell apart from a real run.
 
 **What went wrong in production?**
-The app was killed twice by the kernel for exceeding its 1 GiB container limit. Docker restarted it within seconds, so polling never had a gap over 2 minutes and I only found it by checking `restarts` and `dmesg`. Java's heap was allowed 75% of the limit and its own overhead took the rest; I raised the limit to 1.5 GiB and lowered the heap share to 60%, leaving about 600 MB of room.
+The app was killed twice by the kernel for exceeding its 1 GiB container limit. Docker restarted it within seconds, so polling never had a gap over 2 minutes and I only found it by checking `restarts` and `dmesg`. Java's heap was allowed 75% of the limit and its own overhead took the rest. I lowered the heap share to 60%, which stopped the kills (none in the next 5 days, including a schedule import). When it still used 82% of the limit, I raised the limit to 1.5 GiB. I'd also had the docs wrong for five days: they said the limit was already raised. Checking the real file on the server caught it.

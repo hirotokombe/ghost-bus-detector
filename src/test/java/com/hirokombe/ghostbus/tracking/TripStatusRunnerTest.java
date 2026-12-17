@@ -33,7 +33,7 @@ import static org.mockito.Mockito.when;
 // Tiny feed on Tue Dec 1: T1 8:00 → 8:10 a.m. (last stop 3), T2 12:50 → 1:30 a.m. (Wed).
 // Limits from application.yaml: grace 10 min, quiet 15 min, near end 2 stops. Feed healthy since 7:00 a.m.
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = {"ghostbus.gtfs.update-enabled=false", "ghostbus.planner.enabled=false", "ghostbus.realtime.enabled=false", "ghostbus.runner.enabled=false"})
+@SpringBootTest(properties = {"ghostbus.gtfs.update-enabled=false", "ghostbus.planner.enabled=false", "ghostbus.realtime.enabled=false", "ghostbus.runner.enabled=false", "ghostbus.retention.enabled=false"})
 class TripStatusRunnerTest {
 
     private static final Path TINY_FEED = Path.of("src/test/resources/gtfs/tiny");

@@ -21,3 +21,7 @@ ghostbus:
     update-enabled: false
   realtime:
     enabled: false
+  runner:
+    enabled: false
+  retention:
+    enabled: false

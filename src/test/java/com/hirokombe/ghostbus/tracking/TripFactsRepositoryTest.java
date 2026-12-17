@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 // Tiny feed on Tue Dec 1: T1 8:00 → 8:10 a.m., T2 12:50 → 1:30 a.m. (Wed), both last stop 3
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = {"ghostbus.gtfs.update-enabled=false", "ghostbus.planner.enabled=false", "ghostbus.realtime.enabled=false", "ghostbus.runner.enabled=false"})
+@SpringBootTest(properties = {"ghostbus.gtfs.update-enabled=false", "ghostbus.planner.enabled=false", "ghostbus.realtime.enabled=false", "ghostbus.runner.enabled=false", "ghostbus.retention.enabled=false"})
 class TripFactsRepositoryTest {
 
     private static final Path TINY_FEED = Path.of("src/test/resources/gtfs/tiny");

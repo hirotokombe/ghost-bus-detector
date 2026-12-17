@@ -19,7 +19,7 @@ A Java/Spring Boot service that compares OC Transpo's published schedule with it
 3. **Decide each trip's status.** Every 30 seconds, compare the two and give every trip a status:
 
    | Status | Meaning |
-         |---|---|
+            |---|---|
    | `SCHEDULED` | On today's schedule; start time hasn't arrived yet |
    | `DUE` | Start time passed, still within the grace period |
    | `TRACKED` | Seen in the live feed |
@@ -190,7 +190,7 @@ The JPA comparison for `stop_times` runs only with the `jpa-benchmark` profile. 
 .\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=jpa-benchmark"    # Windows
 ```
 
-In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration, and clear it afterwards. The profile turns off the web server, Docker Compose support, the schedule check, the planner and the poller (not yet the status runner or the nightly clean-up), so start the database first (step 1).
+In IntelliJ, set **Active profiles** to `jpa-benchmark` in the run configuration, and clear it afterwards. The profile turns off the web server, Docker Compose support and every scheduled job (schedule check, planner, poller, status runner and nightly clean-up), so start the database first (step 1).
 
 ### 9. Run the tests
 
@@ -425,7 +425,7 @@ From [`docs/TRACKING.md`](docs/TRACKING.md).
 - **Route 41, Friday 11:05 p.m. to St-Laurent:** never in either live feed (not even as cancelled), and no bus covered it under another trip ID; riders waited an hour between buses.
 - **One vehicle's schedule from 3:52 p.m. on Saturday (block `25-07`):** none of its trips was seen: four on route 39 (3:52–5:32 p.m.), two on route 38 (5:55 and 6:30 p.m.) and the evening's route 25 trips. Route 39 buses toward Place d'Orléans came every 60 minutes instead of 30.
 - **Route 10, Sunday 2:10 p.m. to Main:** never in either live feed, and every other route 10 bus that afternoon is accounted for; riders toward Main had 1:40 and 2:40 p.m. instead of every 30 minutes.
-- **Known false alarms:** twice on Saturday a bus ran a trip while reporting another trip's ID (route 53 at 1:05 p.m.; route 6 at 7:16 p.m., where bus 6621 kept its 6:02 p.m. trip's ID until 8:12 p.m., the exact end of the trip it was really running); both were documented as limitations and are the pattern the arrival check (Dec 11) was later built for. On Sunday a route 10 bus ran planned trips under new trip IDs that the app didn't connect to them, because two route 10 trips leave at the same minute (2:40 p.m. to Main became a false ghost). That one is fixed: an added trip now matches the only planned trip no other bus is running.
+- **Known false alarms:** twice on Saturday a bus ran a trip while reporting another trip's ID (route 53 at 1:05 p.m.; route 6 at 7:16 p.m., where bus 6621 kept its 6:02 p.m. trip's ID until 8:12 p.m., the exact end of the trip it was really running); both were documented as limitations. Route 6 is the pattern the arrival check (Dec 11) was later built for; route 53 isn't caught by it, because that bus's last report was 1.96 km from the trip's end. On Sunday a route 10 bus ran planned trips under new trip IDs that the app didn't connect to them, because two route 10 trips leave at the same minute (2:40 p.m. to Main became a false ghost). That one is fixed: an added trip now matches the only planned trip no other bus is running.
 
 ## Limitations
 

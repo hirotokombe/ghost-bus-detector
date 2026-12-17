@@ -1,6 +1,6 @@
 # Tracking: applying the rules to the live feed every 30 seconds
 
-How the trip status rules (`docs/STATE_ENGINE.md`) are applied to OC Transpo's live data, what the first real runs showed (Dec 4–6, 2026), the known limitations, and interview Q&A. All times are Ottawa time (EST) unless marked UTC; only measured numbers.
+How the trip status rules (`docs/STATE_ENGINE.md`) are applied to OC Transpo's live data, what the first real runs showed (Dec 4–6, 2026 on the laptop; from Dec 7 on the server, see `docs/DEPLOYMENT.md`), the known limitations, and interview Q&A. All times are Ottawa time (EST) unless marked UTC; only measured numbers.
 
 ## What runs every 30 seconds
 
@@ -9,6 +9,7 @@ How the trip status rules (`docs/STATE_ENGINE.md`) are applied to OC Transpo's l
 1. **Copy new sightings into `trip_statuses`** (`SightingRepository`):
    - `mergeVehicleSightings`: per `(start_date, trip_id)` in `vehicle_observations`: `first_seen_at` (earliest), `last_seen_at` (newest; the bus's own timestamp, or the received time if the feed sent none), `last_vehicle_id` (bus of the newest report).
    - `mergeAddedTripSightings`: a bus on an added trip (`NEW`/`ADDED`, a trip ID not in the schedule) counts as a sighting of the planned trip with the same route, service day and scheduled start, if it is the only planned trip at that route and start, and no other bus is running it. The start is worked out in SQL with the same "noon minus 12 hours" rule as `ServiceDay`. "The only planned trip" means the only one that no other bus is running (since Dec 6; route 10 below).
+   - `mergeArrivalSightings` (since Dec 11): a trip never seen under its own ID counts as seen when the bus the trip-updates feed named for it reached its last stop: within 0.3 km, from the trip's halfway point until end + 15 min, having been at least 1 km away before. Cancelled trips are skipped, and so is a bus that is still finishing another trip that ends at the same stop. Conditions, real cases and the 18 tests: `docs/STATE_ENGINE.md`, "Arrival sightings".
    - `mergeNextStops`: `last_seen_stop_sequence` = the highest "next stop" (first stop prediction's `stop_sequence`) from trip updates that name a bus. It never goes backwards.
    - Every statement only changes rows when the new value is newer or higher, so re-reading overlapping windows is harmless (it returns 0).
 2. **Feed health**: `FeedHealthService.current(now)` ("healthy since", from `feed_polls`).
@@ -16,7 +17,7 @@ How the trip status rules (`docs/STATE_ENGINE.md`) are applied to OC Transpo's l
 4. **Decide** each with `TripStatusRules.decide(facts, feed, now)`.
 5. **Save only the changed statuses** (`saveStatuses`, one batch; `status_changed_at` = the run's time).
 
-The log line per run: `Decided 8740 trips in 57 ms: 10 changed {DUE=3, TRACKED=6, COMPLETED=1}; 238 with new sightings, 26 further along; feed healthy since …`.
+The log line per run: `Decided 8740 trips in 57 ms: 10 changed {DUE=3, TRACKED=6, COMPLETED=1}; 238 with new sightings, 0 seen arriving, 26 further along; feed healthy since …` ("seen arriving" since Dec 11).
 
 ### Choices and why
 
@@ -29,6 +30,7 @@ The log line per run: `Decided 8740 trips in 57 ms: 10 changed {DUE=3, TRACKED=6
 | Trips from yesterday on | Yesterday's trips past 24:00:00 are still running after midnight |
 | Cancellation = newest trip update in the window | Cancellations stay in the feed all day and `CANCELLED` is final once saved, so the runner only has to catch one; reading the whole day's trip updates (~2 million rows) every 30 s would be slow |
 | `now` passed in; only the job reads the clock | Tests run "at 8:05 a.m. on Dec 1" |
+| The arrival check reads the raw tables only from the earliest checked trip's start until now (Dec 12) | Without that window it read all 5.4 million trip updates and 1.8 million positions every run (1.7 s). With it, the statement takes about 10 ms |
 
 ### Schema changes
 
@@ -37,6 +39,7 @@ The log line per run: `Decided 8740 trips in 57 ms: 10 changed {DUE=3, TRACKED=6
 | V4 `add_stop_progress` | `trip_update_observations.next_stop_sequence`, `trip_statuses.last_seen_stop_sequence` | OC Transpo never sends `current_stop_sequence` (0 of 328 buses); the next stop from trip updates replaces it |
 | V5 `index_trip_statuses_last_vehicle` | Partial index on `trip_statuses(last_vehicle_id)` | "Was this trip's bus seen on another trip later?" for every unfinished trip, every run |
 | V6 `index_trip_statuses_route_start` | Index on `trip_statuses(service_date, route_id, scheduled_start)` | Matching added trips to planned ones; without it the runner went from ~60 ms to 183–264 ms per run and 12.5 s on the first run |
+| V7 `add_last_stop_location` (Dec 11) | `trip_statuses.last_stop_lat`, `last_stop_lon`, copied by the planner | The arrival check needs each trip's last stop; copying it keeps `trip_statuses` free of joins into a schedule that gets replaced. Rows planned before V7 have none and are skipped |
 
 ## Decisions made with real data
 
@@ -109,6 +112,28 @@ Route 10, Sun Dec 6   toward Hurdman                    toward Main
 - The afternoon's ghosts were already overwritten before the fix and stay `MISSING` for Dec 5.
 - **Friday's ghosts were lost the same way.** `GET /api/stats?date=2026-12-04` on Dec 5 at 10:22 p.m. showed `GHOST` 0 and `VANISHED` 0 for Friday; route 41 had `MISSING` 101, `COMPLETED` 23, `TRACKED` 2, so its 11:05 p.m. ghost (`26326060`) is now `MISSING`. The runner keeps judging yesterday's unfinished trips, so a Saturday restart reset it. Most likely the app's first start on Saturday (12:16 p.m.); to confirm with that trip's `status_changed_at`. **Ghost counts saved before Dec 5, 9:33 p.m. (when the fix went in) are therefore incomplete;** the real cases are documented here instead.
 
+### Trips run under the previous trip's ID (Dec 10–14, on the server)
+
+- **Found (Dec 10).** All 70 ghosts of Tue Dec 8 and Wed Dec 9 were checked by hand (`docs/DEPLOYMENT.md` section 5). 33 had run while the bus kept reporting its previous trip's ID, and 35 were real.
+- **Built (Dec 11).**
+   - The last stop's location went into `trip_statuses` (V7).
+   - A third kind of sighting was added: the bus named for the trip reached its last stop.
+   - 4 real trips of Dec 8–9 were saved as test fixtures: 2 that ran, 2 real ghosts.
+- **Too slow on the first real day (Sat Dec 12 morning).**
+   - Once every trip had a location, runs went from about 0.5 s to 1.7–2.5 s. The statement read both raw tables whole.
+   - It now reads them only from the start of the earliest trip being checked, so the time indexes are used. The statement takes about 10 ms, and runs went back to about 0.6–0.8 s.
+- **First evening (Dec 12): 6 trips marked, only 1 right.**
+   - Route 75 at 8:06 p.m. was right: bus 6675 drove 15.2 km to Tunney's Pasture under its old trip ID.
+   - Route 12 at 7:10 p.m. was wrong: bus 6690 was finishing **another** route 12 trip that also ends at Blair, an hour late.
+   - 4 trips were already `CANCELLED`.
+   - Fixed the same night: skip cancelled trips, and skip a position whose reported trip also ends within 0.3 km.
+- **Night of Dec 12–13: 4 marked, all right.** Each bus was still reporting the same route's previous trip in the other direction.
+- **Sunday (Dec 13): 2 marked, both right. 21 ghosts, 20 real.**
+   - The false one came from the new skip: route 56 at 11:11 p.m., a shuttle back at Tunney's Pasture, still reporting route 62's 9:35 p.m. trip, which also ends there.
+   - Fixed Dec 14: the skip doesn't apply once the bus, reporting that trip, had already been at its end and then 1 km away.
+- **Mon–Wed (Dec 14–16): 24, 25 and 38 ghosts, all real.** The check marked 5, 13 and 5 trips as run. Monday's 5 were checked by hand, all right or probably right.
+   - About 2 ghosts were missed on Monday: a route 93 bus whose trip IDs ran two trips behind (see Known limitations).
+
 ## Real ghosts found
 
 ### Route 41, Fri Dec 4, 11:05 p.m. to St-Laurent (trip `26326060`)
@@ -157,20 +182,28 @@ Route 10, Sun Dec 6   toward Hurdman                    toward Main
 | 20 `VANISHED` after a 30-min app outage (Dec 4) | Stop numbers from before the outage | Fixed: healthy since the first sighting |
 | Routes 20, 34, 11 `VANISHED` (Dec 5) | Bus finished (or was short-turned) and moved on | Fixed: bus moved on → `COMPLETED` |
 | Route 163 3:00 p.m. `GHOST` (Dec 5) | Run as an added trip with a new ID | Fixed: added trips matched to planned ones |
-| Route 53 1:05 p.m. `GHOST` + 12:20 p.m. `VANISHED` (Dec 5) | Bus 4816 ran the 1:05 trip (first report 1:05:02, last 1:44:32, 1.96 km from its final stop at Baseline) while reporting the 12:20 trip's ID, which bus 4706 had already run | **Known limitation** |
-| Route 6 7:16 p.m. to Rockcliffe `GHOST` (trip `21277100`, Dec 5) | The same kind: bus 6621 ran it while reporting its previous trip's ID. Bus 6621's three trips were scheduled 6:02–7:01 p.m. to Greenboro (`1666100`), 7:16–8:12 p.m. to Rockcliffe (`21277100`, the "ghost") and 8:16–9:09 p.m. to Greenboro (`17340100`). Its positions reported `1666100` until **8:12:03 p.m.**, 71 minutes after that trip's scheduled end and 3 s after the ghost's, then `17340100` from 8:13:04 p.m. The trip-updates feed had named bus 6621 for the ghost trip since 6:34 p.m. (next stop 1) | **Known limitation** |
+| Route 53 1:05 p.m. `GHOST` + 12:20 p.m. `VANISHED` (Dec 5) | Bus 4816 ran the 1:05 trip (first report 1:05:02, last 1:44:32, 1.96 km from its final stop at Baseline) while reporting the 12:20 trip's ID, which bus 4706 had already run | **Still a limitation.** Arrival sightings (Dec 11) wouldn't count it: the bus's last report was 1.96 km from the final stop, not within 0.3 km. The false `VANISHED` on the 12:20 trip is outside the check |
+| Route 6 7:16 p.m. to Rockcliffe `GHOST` (trip `21277100`, Dec 5) | The same kind: bus 6621 ran it while reporting its previous trip's ID. Bus 6621's three trips were scheduled 6:02–7:01 p.m. to Greenboro (`1666100`), 7:16–8:12 p.m. to Rockcliffe (`21277100`, the "ghost") and 8:16–9:09 p.m. to Greenboro (`17340100`). Its positions reported `1666100` until **8:12:03 p.m.**, 71 minutes after that trip's scheduled end and 3 s after the ghost's, then `17340100` from 8:13:04 p.m. The trip-updates feed had named bus 6621 for the ghost trip since 6:34 p.m. (next stop 1) | Probably fixed by arrival sightings (Dec 11): the named bus kept the old ID until the trip's end. Not rechecked: the raw rows are only on the laptop |
 | Route 10 1:40 p.m. to Hurdman, would-be `GHOST` (trip `13639010`, Dec 6) | Run by bus 2227 as added trip `-104914678` (start 1:40 p.m.); not matched because route 10 has two planned trips at 1:40 p.m. (the other, to Main, was run by bus 4814). Stayed `MISSING` only because of a restart during the trip | Fixed (Dec 6): added trips are matched to the only planned trip no other bus is running; after the fix `COMPLETED` with bus 2227 |
+| 33 `GHOST`s on Dec 8–9 (e.g. route 45 Wed 9:00 p.m., route 58 Tue 6:26 p.m., route 34 Tue 9:08 p.m.) | The bus ran the trip while still reporting its previous trip's ID | Fixed (Dec 11): arrival sightings |
+| Route 12 7:10 p.m. counted as seen too early (Dec 12) | Bus 6690 was finishing another trip that ends at the same stop | Fixed (Dec 12): skip a position whose reported trip ends there too. The final status (`COMPLETED`) happened to be right |
+| Route 56 11:11 p.m. `GHOST` (trip `2063080`, Dec 13) | That skip caught a shuttle coming back later to a stop where its reported trip also ends | Fixed (Dec 14): not skipped once the bus had already been at that end and left |
 | Route 10 2:40 p.m. to Main `GHOST` (trip `25801010`, Dec 6) | The same gap, with the feed healthy: bus 2227 ran it as added trip `-1648991245` (start 2:40 p.m.) while bus 4814 ran the other 2:40 p.m. trip, to Hurdman | Fixed by the same change: `COMPLETED` with bus 2227 since 6:09 p.m. |
 
 ## Known limitations
 
-- **Wrong trip IDs in the feed** (route 53 and route 6 above, both Dec 5). Ideas: a trip reported by two buses means one of them is really on another trip; a bus that the trip-updates feed names for a trip, and that is reporting positions during that trip's scheduled time, is evidence the trip ran.
+- **Stale trip IDs: what arrival sightings can't fix.**
+   - A late bus whose IDs run behind makes the trips it skipped look run. Route 93, Mon Dec 14: bus 6489's first position was at 8:10 a.m., standing at Leitrim and reporting the 7:52 trip. It left at 8:25 and ran two trips on time under IDs two trips behind, so the 7:52 and 8:12 trips (most likely never run) show `COMPLETED`.
+   - The "finishing another trip" skip looks at one position at a time, so a bus that switches its ID while standing at the stop gets through.
+   - A bus that reports nothing until it is at the last stop stays a ghost (route 138, Dec 14, and 3 more on Dec 15–16). That's on purpose: it can't be told from a bus that skipped the trip.
+   - Ideas: require the bus at the trip's **first** stop around its start too (needs a V8 migration); a trip reported by two buses means one of them is really on another trip.
 - **"Moved on" uses each trip's last bus, and only planned trips** (`trip_statuses`). Idea: compute it from `vehicle_observations`, which also contains added trips.
 - **Short turns count as `COMPLETED`** (route 11 on Dec 5: 3.2 km from its final stop, on its next trip 1 min later). Riders at the last stops lost service; a separate status would be a later feature.
 - **Trips seen before an outage stay `TRACKED` for the rest of the day** ("can't tell"). Live case: route 39's 6:54 p.m. trip (`25013100`) on Dec 5, first seen 6:51 p.m., still `TRACKED` at 9:26 p.m. after the 7:00–7:04 p.m. outage.
 - **Trips that end during an outage, or before the app's first start of the day, stay `MISSING`** ("can't tell"). On Dec 5, 55 of route 39's 59 `MISSING` trips were from 3:16 to 11:46 a.m. (all changed at 12:16:44 p.m., the app's first start). On Dec 6, after a night without the app, 1,437 trips were `MISSING` after their end at 2:17 p.m. The map (Dec 6) lists these as "not judged", apart from the trips that may still come ("late, not seen yet").
 - **A cancelled trip that runs anyway stays `CANCELLED`.** On Dec 5 at 10:29 p.m., 5 of the 167 buses in `/api/vehicles/live` were reporting trips marked `CANCELLED` (routes 168, 58, 14, 12, 41), two of them moving; on Dec 6 at 2:55 p.m., 1 of 247. Whether those trips were really run, or the buses only reported the cancelled trip's ID, is to check.
 - **76 of 328 buses had no trip update** in the snapshot, so their stop is unknown and they can only end as `COMPLETED`.
+- **Raw observations are kept for 7 days** (nightly clean-up since Dec 7), so a case can be rechecked by hand only within a week.
 - **One app instance assumed** (the in-memory "last run" time, and the `@Scheduled` jobs).
 
 ## Measurements
@@ -182,7 +215,14 @@ Route 10, Sun Dec 6   toward Hurdman                    toward Main
 | After "bus moved on" (V5 index) | ~9,600 | 58–74 ms (first run 322 ms) |
 | After added-trip matching, before V6 | ~9,000 | 183–264 ms (**first run 12,517 ms**) |
 | After V6 index | ~8,740 | **45–57 ms** (first run 545 ms) |
+| **Server**, Fri Dec 11, before the arrival check had trips to look at | – | 491–534 ms (first run 2,617 ms) |
+| **Server**, Sat Dec 12 morning, arrival check reading whole tables | – | 1,748–2,488 ms |
+| **Server**, Sat Dec 12, after the read window | – | 608–840 ms (first run 1,452 ms) |
+| **Server**, Sat Dec 12 afternoon and evening | – | 136–175 ms |
+| **Server**, Sat Dec 12, 9:33 p.m., after the cancelled and "another trip" skips | – | 216 ms (first run 2,092 ms) |
+| **Server**, Mon Dec 14, after the shuttle fix (about 4,900 trips) | – | 601–640 ms (first run 2,604 ms) |
 
+- Server runs (e2-medium, 2 shared vCPUs) spread more than laptop runs: 136–840 ms on Dec 12 alone. The log line times the whole run, not each statement, so the spread hasn't been broken down. The first run after a restart catches up on 12 hours and takes 1.5–2.6 s.
 - Feed health during the Dec 5 run: healthy since 12:16:20 p.m. without a break until 7:00 p.m., through the restarts at 3:23, 5:31 and 6:26 p.m. (each gap under 2 minutes).
 - App outages on Dec 5 longer than 2 minutes (gaps between trip-updates polls, from noon): **7:00:02–7:04:26 p.m.** (4 min 24 s) and **9:33:54–9:55:27 p.m.** (21 min 34 s).
 - Dec 5 at 5:37 p.m. (Saturday, 4,723 bus trips planned): `CANCELLED` 25, `COMPLETED` 1,441, `DUE` 20, `GHOST` 4, `MISSING` 1,387 (mostly trips before the app started at 12:16 p.m.), `SCHEDULED` 1,532, `TRACKED` 311, `VANISHED` 3.
@@ -212,7 +252,10 @@ At first, it was lost. The rules run on every unfinished trip every 30 seconds, 
 Yes. On Friday night a route 41 trip at 11:05 p.m. never appeared in either live feed, not even as cancelled, and no bus covered it under another ID, so riders waited an hour. On Saturday one vehicle's whole schedule from 3:52 p.m. on never ran: four route 39 trips, two route 38 trips and the evening's route 25 trips, which halved route 39's service toward Place d'Orléans for two hours. On Sunday route 10's 2:10 p.m. trip to Main never ran, was never announced, and every other route 10 bus that afternoon is accounted for; the trip before it in the same vehicle schedule wasn't seen either while the app was watching.
 
 **What can't it detect correctly?**
-A bus reporting the wrong trip ID: on route 53 one bus ran the 1:05 trip while reporting the 12:20 trip's ID, which produced a false ghost and a false vanished. The same evening a route 6 bus kept reporting its 6:02 p.m. trip's ID until 8:12 p.m., the exact end of the 7:16 p.m. trip it was really running, so that trip became a false ghost. On Sunday the map's "late" list showed a third kind: a route 10 bus running planned trips under new trip IDs that the matching rule refused to connect, because two planned route 10 trips leave at the same minute, even though another bus was already running the other one. An hour later that made a false ghost; the rule now counts only trips no other bus is running, and the re-run matched all three of that bus's trips. Short turns count as completed. Those are documented with real cases and ideas for fixing them.
+Most wrong-ID cases are fixed now (next question). What's left: a bus running a trip under the wrong ID that never reports near the last stop (route 53, Dec 5: last report 1.96 km away) stays a false ghost. And a late bus whose trip IDs run behind makes the trips it skipped look run. On Dec 14 a route 93 bus first appeared 18 minutes after its first trip's start and reported IDs two trips behind, so about 2 real ghosts showed as completed. Nothing in either feed tells that apart from a real run. A bus that switches its ID while standing at the last stop can also slip through, and a bus that reports nothing during a trip can't be told from a ghost. Another kind is already fixed: on Dec 6 a route 10 bus ran planned trips under new trip IDs, and the matching rule refused to connect them because two planned route 10 trips leave at the same minute, even though another bus was already running the other one. An hour later that made a false ghost; the rule now counts only trips no other bus is running, and the re-run matched all three of that bus's trips. Short turns count as completed. Each is documented with a real case and an idea for fixing it.
+
+**How did you stop the false ghosts from buses reporting their previous trip's ID?**
+First I measured the problem: on two weekdays I checked all 70 ghosts by hand against OC Transpo's own trip-updates feed and the named bus's positions. 33 had run, with the bus still reporting its previous trip. So I added a third kind of sighting rather than a new status rule. If the feed named a bus for the trip, and that bus reached the trip's last stop after its halfway point, having been at least 1 km away, the trip was seen. I built it from 4 real trips saved as test fixtures. The first real evening showed two cases I hadn't thought of: cancelled trips, and a bus still finishing another trip that ends at the same stop. The first Sunday showed one my fix caused, a shuttle coming back to that stop an hour later. Each became a condition and a test. Since then, all 87 ghosts flagged on three weekdays were real, against about half before.
 
 **How did you keep the runner fast?**
-By measuring every change. Adding the "was this bus seen on another trip?" check took runs from ~30 to ~60 ms, and matching added trips took them to ~200 ms with a 12.5-second first run, because a uniqueness check scanned the whole table for each candidate. Two indexes (on the trip's last bus, and on service day + route + start time) brought runs back to 45–57 ms for ~8,700 trips.
+By measuring every change. On the server the arrival check first took runs from 0.5 s to 2.5 s, because once real trips matched, PostgreSQL read both raw tables whole. Reading only from the earliest checked trip's start let it use the time indexes: about 10 ms for the statement. Before that, on the laptop: adding the "was this bus seen on another trip?" check took runs from ~30 to ~60 ms, and matching added trips took them to ~200 ms with a 12.5-second first run, because a uniqueness check scanned the whole table for each candidate. Two indexes (on the trip's last bus, and on service day + route + start time) brought runs back to 45–57 ms for ~8,700 trips.
